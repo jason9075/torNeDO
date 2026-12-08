@@ -41,7 +41,7 @@ just record nedo nedo.mp4
 
 The comparison shows XPBD on the left and NeDO on the right, using the same camera and simulation timestamps for 12 seconds.
 
-[![XPBD and NeDO side by side](assets/media/xpbd-vs-nedo.jpg)](assets/media/xpbd-vs-nedo.mp4)
+https://github.com/user-attachments/assets/25d56af2-f975-45d5-99ec-d95264e4b549
 
 [Open the comparison video (MP4)](assets/media/xpbd-vs-nedo.mp4)
 
