@@ -54,7 +54,7 @@ fn surface(assets: &AssetServer, name: &str) -> StandardMaterial {
 }
 
 #[derive(Resource)]
-pub struct BarkMaterial(Handle<StandardMaterial>);
+pub struct BarkMaterial(pub Handle<StandardMaterial>);
 
 pub fn terrain(
     mut commands: Commands,

@@ -14,6 +14,8 @@ use std::{
 use bevy::prelude::*;
 use serde::Deserialize;
 
+pub const SIM_HZ: u32 = 60;
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
@@ -156,6 +158,20 @@ impl Drop for Server {
     }
 }
 
+impl Server {
+    pub fn connect(&mut self) -> io::Result<(Connection, Topology)> {
+        let stream = connect(&self.socket, || {
+            if let Some(status) = self.child.try_wait()? {
+                return Err(io::Error::other(format!(
+                    "Physics server exited ({status})"
+                )));
+            }
+            Ok(())
+        })?;
+        Connection::open(stream)
+    }
+}
+
 pub fn start(app: &mut App) {
     let shared = Arc::new(Mutex::new(Shared::default()));
     app.insert_resource(Link(shared.clone()));
@@ -164,7 +180,9 @@ pub fn start(app: &mut App) {
             let socket = server.socket.clone();
             app.insert_resource(server);
             thread::spawn(move || {
-                if let Err(error) = run(&socket, &shared) {
+                if let Err(error) =
+                    connect(&socket, || Ok(())).and_then(|stream| run(stream, &shared))
+                {
                     shared.lock().unwrap().error =
                         Some(format!("Simulation disconnected · {error}"));
                 }
@@ -176,7 +194,7 @@ pub fn start(app: &mut App) {
     }
 }
 
-fn launch() -> io::Result<Server> {
+pub fn launch() -> io::Result<Server> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let local = root.join("nedo");
     let default_nedo = if local.is_dir() {
@@ -201,42 +219,50 @@ fn launch() -> io::Result<Server> {
     Ok(Server { child, socket })
 }
 
-fn connect(path: &Path) -> io::Result<UnixStream> {
+fn connect(
+    path: &Path,
+    mut check_server: impl FnMut() -> io::Result<()>,
+) -> io::Result<UnixStream> {
     let start = Instant::now();
     loop {
         match UnixStream::connect(path) {
             Ok(stream) => return Ok(stream),
             Err(error) if start.elapsed() >= Duration::from_secs(90) => return Err(error),
-            Err(_) => thread::sleep(Duration::from_millis(100)),
+            Err(_) => {
+                check_server()?;
+                thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 }
 
-fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
-    let mut stream = connect(path)?;
-    stream.set_read_timeout(Some(Duration::from_secs(90)))?;
-    let mut length = [0; 4];
-    stream.read_exact(&mut length)?;
-    let mut topology_bytes = vec![0; u32::from_le_bytes(length) as usize];
-    stream.read_exact(&mut topology_bytes)?;
-    let topology: Topology = serde_json::from_slice(&topology_bytes)?;
-    let vertices: usize = topology.objects.iter().map(|mesh| mesh.vertices).sum();
-    let sample_count = topology.debug.wind_samples.len();
-    shared.lock().unwrap().topology = Some(topology);
+const HEADER: usize = 24;
 
-    const HEADER: usize = 24;
-    let mut bytes = vec![0; HEADER + vertices * 12];
-    let mut samples = vec![0; sample_count * 12];
-    let period = Duration::from_secs_f64(1.0 / 60.0);
-    loop {
-        let start = Instant::now();
-        let input = {
-            let mut shared = shared.lock().unwrap();
-            let copy = shared.input;
-            shared.input.reset = false;
-            shared.input.backend = None;
-            copy
+pub struct Connection {
+    stream: UnixStream,
+    frame_bytes: Vec<u8>,
+    samples: Vec<u8>,
+}
+
+impl Connection {
+    fn open(mut stream: UnixStream) -> io::Result<(Self, Topology)> {
+        stream.set_read_timeout(Some(Duration::from_secs(90)))?;
+        let mut length = [0; 4];
+        stream.read_exact(&mut length)?;
+        let mut topology_bytes = vec![0; u32::from_le_bytes(length) as usize];
+        stream.read_exact(&mut topology_bytes)?;
+        let topology: Topology = serde_json::from_slice(&topology_bytes)?;
+        let vertices: usize = topology.objects.iter().map(|mesh| mesh.vertices).sum();
+        let sample_count = topology.debug.wind_samples.len();
+        let connection = Self {
+            stream,
+            frame_bytes: vec![0; HEADER + vertices * 12],
+            samples: vec![0; sample_count * 12],
         };
+        Ok((connection, topology))
+    }
+
+    pub fn request(&mut self, input: Input) -> io::Result<(Frame, Vec<u8>)> {
         let request = [
             u8::from(input.enabled),
             u8::from(input.reset),
@@ -248,9 +274,10 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
             input.wind.updraft,
             input.wind.gusts,
         ];
-        stream.write_all(&request)?;
-        stream.read_exact(&mut bytes)?;
+        self.stream.write_all(&request)?;
+        self.stream.read_exact(&mut self.frame_bytes)?;
 
+        let bytes = &self.frame_bytes;
         let f32_at = |offset| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         let positions = bytes[HEADER..]
             .as_chunks::<12>()
@@ -259,8 +286,8 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
             .map(decode_xyz)
             .collect();
         let wind_velocities = if input.show_wind {
-            stream.read_exact(&mut samples)?;
-            samples
+            self.stream.read_exact(&mut self.samples)?;
+            self.samples
                 .as_chunks::<12>()
                 .0
                 .iter()
@@ -281,7 +308,25 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
         };
         let error_length = u16::from_le_bytes([bytes[22], bytes[23]]) as usize;
         let mut error = vec![0; error_length];
-        stream.read_exact(&mut error)?;
+        self.stream.read_exact(&mut error)?;
+        Ok((frame, error))
+    }
+}
+
+fn run(stream: UnixStream, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
+    let (mut connection, topology) = Connection::open(stream)?;
+    shared.lock().unwrap().topology = Some(topology);
+    let period = Duration::from_secs_f64(1.0 / f64::from(SIM_HZ));
+    loop {
+        let start = Instant::now();
+        let input = {
+            let mut shared = shared.lock().unwrap();
+            let copy = shared.input;
+            shared.input.reset = false;
+            shared.input.backend = None;
+            copy
+        };
+        let (frame, error) = connection.request(input)?;
         {
             let mut shared = shared.lock().unwrap();
             if let Some(requested) = input.backend {

@@ -24,10 +24,26 @@ By default the app looks for NeDO at `torNeDO/nedo` first, then at the sibling `
 | F1 or Tuning | Open the storm tuning and debug panel |
 | B or Use XPBD / Use NeDO | Switch cloth solvers while the scene is running or paused |
 | C or Switch view | Switch between the wide view and a close view of the branches |
-| Right drag / scroll | Orbit the camera / zoom |
+| Right drag | Look around from the current camera position |
+| Scroll | Zoom along the current view direction |
 | R or Reset | Return the debris to the ground and restart the storm |
 
 The debris is already on the ground when the scene loads. The tornado starts automatically and reaches the selected wind strength after two simulated seconds. The vortex stays centered on the trunk throughout the simulation.
+
+## Offline recording
+
+Use `just record BACKEND OUTPUT.mp4 [SECONDS]` with FFmpeg installed. The recorder runs without a window and produces a 960 × 540 H.264 video at 30 fps. It starts with the cloth on the ground, uses the default wind settings, and advances the 60 Hz simulation by two ticks per video frame. The default duration is 12 seconds.
+
+```sh
+just record xpbd xpbd.mp4
+just record nedo nedo.mp4
+```
+
+The comparison shows XPBD on the left and NeDO on the right, using the same camera and simulation timestamps for 12 seconds.
+
+[![XPBD and NeDO side by side](assets/media/xpbd-vs-nedo.jpg)](assets/media/xpbd-vs-nedo.mp4)
+
+[Open the comparison video (MP4)](assets/media/xpbd-vs-nedo.mp4)
 
 ## Storm tuning
 

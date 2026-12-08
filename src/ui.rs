@@ -9,7 +9,7 @@ use bevy::{
 use bevy_egui::input::EguiWantsInput;
 
 use crate::{
-    Orbit, SceneState,
+    CameraView, SceneState,
     debug_panel::DebugPanel,
     link::{Link, WindSettings},
 };
@@ -184,7 +184,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     parent.spawn(button(&font, Action::Tuning, "Tuning  F1", false, None));
                     parent.spawn(text(
                         &font,
-                        "Right drag  Orbit    /    Scroll  Zoom",
+                        "Right drag  Look around    /    Scroll  Zoom",
                         13.0,
                         MUTED,
                     ));
@@ -217,18 +217,18 @@ fn click(
     actions: Query<&Action>,
     link: Res<Link>,
     mut scene: ResMut<SceneState>,
-    mut orbit: ResMut<Orbit>,
+    mut view: ResMut<CameraView>,
     mut panel: ResMut<DebugPanel>,
 ) {
     if let Ok(&action) = actions.get(event.entity) {
-        apply(action, &mut scene, &mut orbit, &link, &mut panel);
+        apply(action, &mut scene, &mut view, &link, &mut panel);
     }
 }
 
 fn apply(
     action: Action,
     scene: &mut SceneState,
-    orbit: &mut Orbit,
+    view: &mut CameraView,
     link: &Link,
     panel: &mut DebugPanel,
 ) {
@@ -243,7 +243,7 @@ fn apply(
         Action::Strong => {
             scene.wind.strength = (scene.wind.strength + 10).min(WindSettings::MAX_PERCENT)
         }
-        Action::Camera => orbit.toggle_view(),
+        Action::Camera => view.toggle_view(),
         Action::Tuning => panel.open = !panel.open,
         Action::SwitchBackend if scene.ready && scene.switching.is_none() => {
             let mut shared = link.0.lock().unwrap();
@@ -265,7 +265,7 @@ pub fn input(
     link: Res<Link>,
     mut buttons: Query<(&Hovered, Has<Pressed>, &Action, &mut BackgroundColor)>,
     mut scene: ResMut<SceneState>,
-    mut orbit: ResMut<Orbit>,
+    mut view: ResMut<CameraView>,
     mut panel: ResMut<DebugPanel>,
 ) {
     if keys.just_pressed(KeyCode::F1) {
@@ -281,7 +281,7 @@ pub fn input(
             (KeyCode::KeyB, Action::SwitchBackend),
         ] {
             if keys.just_pressed(key) {
-                apply(action, &mut scene, &mut orbit, &link, &mut panel);
+                apply(action, &mut scene, &mut view, &link, &mut panel);
             }
         }
     }

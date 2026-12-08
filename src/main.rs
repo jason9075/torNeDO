@@ -1,10 +1,12 @@
 mod debug_panel;
 mod environment;
 mod link;
+mod recording;
 mod storm;
 mod ui;
 
 use bevy::{
+    app::{AppExit, PluginGroupBuilder},
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     gltf::GltfAssetLabel,
@@ -19,56 +21,60 @@ use link::{Backend, Link, WindSettings};
 
 const SKY: Color = Color::srgb(0.26, 0.34, 0.36);
 
-fn main() {
+fn main() -> AppExit {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if !args.is_empty() {
+        return match recording::run(&args) {
+            Ok(()) => AppExit::Success,
+            Err(error) => {
+                eprintln!("{error}");
+                AppExit::error()
+            }
+        };
+    }
+
+    let mut app = scene_app(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "torNeDO · Dead tree storm".into(),
+            resolution: (1440, 900).into(),
+            ..default()
+        }),
+        ..default()
+    }));
+    app.add_plugins(EguiPlugin::default())
+        .add_systems(EguiPrimaryContextPass, debug_panel::draw_panel)
+        .add_systems(Startup, (ui::setup, debug_panel::setup_gizmos))
+        .add_systems(
+            Update,
+            (
+                link::watch_server,
+                load_topology,
+                ui::input,
+                apply_frame,
+                control_camera,
+                storm::animate,
+                ui::refresh,
+                debug_panel::draw_layers,
+            )
+                .chain(),
+        );
+    link::start(&mut app);
+    app.run()
+}
+
+fn scene_app(plugins: PluginGroupBuilder) -> App {
     let mut app = App::new();
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "torNeDO · Dead tree storm".into(),
-                    resolution: (1440, 900).into(),
-                    ..default()
-                }),
-                ..default()
-            })
-            .set(AssetPlugin {
-                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
-                ..default()
-            }),
-    )
-    .add_plugins(EguiPlugin::default())
+    app.add_plugins(plugins.set(AssetPlugin {
+        file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+        ..default()
+    }))
     .insert_resource(ClearColor(SKY))
     .init_resource::<SceneState>()
-    .init_resource::<Orbit>()
+    .init_resource::<CameraView>()
     .init_resource::<DebugPanel>()
     .init_resource::<DebugScene>()
-    .add_systems(EguiPrimaryContextPass, debug_panel::draw_panel)
-    .add_systems(
-        Startup,
-        (
-            setup,
-            environment::terrain,
-            storm::setup,
-            ui::setup,
-            debug_panel::setup_gizmos,
-        ),
-    )
-    .add_systems(
-        Update,
-        (
-            link::watch_server,
-            load_topology,
-            ui::input,
-            apply_frame,
-            orbit_camera,
-            storm::animate,
-            ui::refresh,
-            debug_panel::draw_layers,
-        )
-            .chain(),
-    );
-    link::start(&mut app);
-    app.run();
+    .add_systems(Startup, (setup, environment::terrain, storm::setup));
+    app
 }
 
 #[derive(Resource)]
@@ -116,74 +122,77 @@ struct ClothMesh {
 struct ViewCamera;
 
 #[derive(Resource)]
-struct Orbit {
+struct CameraView {
+    position: Vec3,
     yaw: f32,
     pitch: f32,
-    radius: f32,
-    target: Vec3,
+    zoom_distance: f32,
     detail: bool,
 }
 
-impl Default for Orbit {
+impl Default for CameraView {
     fn default() -> Self {
-        Self {
-            yaw: 0.24,
-            pitch: 0.095,
-            radius: 12.5,
-            target: Vec3::new(0.28, 2.25, 0.0),
-            detail: false,
-        }
+        Self::from_preset(Vec3::new(0.28, 2.25, 0.0), 12.5, 0.24, -0.095, false)
     }
 }
 
-impl Orbit {
-    fn transform(&self) -> Transform {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        let eye = self.target + self.radius * Vec3::new(sy * cp, sp, cy * cp);
-        Transform::from_translation(eye).looking_at(self.target, Vec3::Y)
+impl CameraView {
+    fn from_preset(target: Vec3, zoom_distance: f32, yaw: f32, pitch: f32, detail: bool) -> Self {
+        let mut view = Self {
+            position: target,
+            yaw,
+            pitch,
+            zoom_distance,
+            detail,
+        };
+        view.position += view.rotation() * Vec3::Z * zoom_distance;
+        view
+    }
+
+    fn rotation(&self) -> Quat {
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.0)
     }
 
     fn toggle_view(&mut self) {
         if self.detail {
             *self = Self::default();
         } else {
-            *self = Self {
-                yaw: 0.18,
-                pitch: 0.01,
-                radius: 7.1,
-                target: Vec3::new(0.48, 2.55, 0.15),
-                detail: true,
-            };
+            *self = Self::from_preset(Vec3::new(0.48, 2.55, 0.15), 7.1, 0.18, -0.01, true);
         }
     }
 }
 
-fn orbit_camera(
+fn control_camera(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     egui_input: Res<EguiWantsInput>,
-    mut orbit: ResMut<Orbit>,
+    mut view: ResMut<CameraView>,
     mut camera: Single<&mut Transform, With<ViewCamera>>,
 ) {
-    if !egui_input.wants_any_pointer_input() {
-        if buttons.pressed(MouseButton::Right) {
-            orbit.yaw -= motion.delta.x * 0.006;
-            orbit.pitch = (orbit.pitch + motion.delta.y * 0.005).clamp(-0.23, 1.3);
-        }
-        orbit.radius = (orbit.radius * (-scroll.delta.y * 0.09).exp()).clamp(4.0, 42.0);
+    let pointer_available = !egui_input.wants_any_pointer_input();
+    if pointer_available && buttons.pressed(MouseButton::Right) {
+        let pitch_limit = 89.0_f32.to_radians();
+        view.yaw -= motion.delta.x * 0.006;
+        view.pitch = (view.pitch - motion.delta.y * 0.005).clamp(-pitch_limit, pitch_limit);
     }
-    **camera = orbit.transform();
+    let rotation = view.rotation();
+    if pointer_available && scroll.delta.y != 0.0 {
+        let distance = (view.zoom_distance * (-scroll.delta.y * 0.09).exp()).clamp(4.0, 42.0);
+        let travel = view.zoom_distance - distance;
+        view.position += rotation * Vec3::NEG_Z * travel;
+        view.zoom_distance = distance;
+    }
+    **camera = Transform::from_translation(view.position).with_rotation(rotation);
 }
 
-fn setup(mut commands: Commands, orbit: Res<Orbit>, assets: Res<AssetServer>) {
+fn setup(mut commands: Commands, view: Res<CameraView>, assets: Res<AssetServer>) {
     commands.spawn((
         Camera3d::default(),
         Msaa::Sample4,
         environment::sky(&assets),
         ViewCamera,
-        orbit.transform(),
+        Transform::from_translation(view.position).with_rotation(view.rotation()),
         Projection::Perspective(PerspectiveProjection {
             fov: 42.0_f32.to_radians(),
             ..default()
@@ -323,5 +332,35 @@ fn apply_frame(
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
             mesh.compute_smooth_normals();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_drag_changes_view_direction_in_place() {
+        let mut app = App::new();
+        let view = CameraView::default();
+        let before = Transform::from_translation(view.position).with_rotation(view.rotation());
+        let camera = app.world_mut().spawn((ViewCamera, before)).id();
+        let mut buttons = ButtonInput::default();
+        buttons.press(MouseButton::Right);
+        app.insert_resource(view)
+            .insert_resource(buttons)
+            .insert_resource(AccumulatedMouseMotion {
+                delta: Vec2::new(40.0, -30.0),
+            })
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<EguiWantsInput>()
+            .add_systems(Update, control_camera);
+
+        app.update();
+
+        let after = app.world().get::<Transform>(camera).unwrap();
+        assert_eq!(after.translation, before.translation);
+        assert!(after.forward().x > before.forward().x);
+        assert!(after.forward().y > before.forward().y);
     }
 }
