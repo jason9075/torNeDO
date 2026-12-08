@@ -48,7 +48,7 @@ Each debug layer can be toggled independently and stays visible when the panel i
 - `sim/tornado.py` converts tangential circulation, inward flow, updraft, and gusts into per-vertex acceleration. The solver interface in `sim/physics.py` exposes positions, velocities, masses, stepping, reset, and motion restoration. The scene and socket protocol are shared by both solver adapters.
 - NeDO uses the learned solver from the reference project. XPBD uses compliant stretch and bend constraints, ground and tree contact, and approximate particle contact between separate cloth meshes.
 - The invisible arena spans 14 × 14 m with a ceiling at 7.7 m. Both solvers apply ground, side-wall, and ceiling contact. Gentle slopes and a shallow swale surround the level physics arena.
-- `sim/tree.py` derives collision geometry from the same GLB that Bevy displays. It welds the vertices and caps the opening at the base for collision queries. Tree contact and friction let the cloth slide over or fall away from a branch as it moves.
+- `sim/tree.py` derives collision geometry from the same GLB that Bevy displays. It welds the vertices of the closed tree mesh for collision queries. Tree contact and friction let the cloth slide over or fall away from a branch as it moves.
 - The Python server sends one set of positions per simulation tick through a Unix socket. Bevy updates the cloth meshes and visualizes the vortex with dust particles driven by the server's storm position and elapsed time.
 
 To add a debris type, register a loader in `sim/debris.py` that returns triangle mesh vertices, faces, per-vertex colors, and a wind coupling factor. Add entries in `PLACEMENTS` with ground-plane coordinates and an orientation. The placement code aligns each mesh's lowest vertex with the ground contact margin. The socket protocol and renderer consume the resulting topology without requiring Rust mesh code for each debris type.
@@ -63,7 +63,7 @@ The test verifies initial ground placement, the wind controls and zero airflow, 
 
 - **Fouriesburg Mountain Cloudy** by Dimitrios Savva and Jarod Guest. It was converted to a floating-point cubemap for the background and environment lighting. [Poly Haven asset](https://polyhaven.com/a/fouriesburg_mountain_cloudy) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
 - **Forest Ground 01** and **Tree Bark 03** by Rob Tuytel. Their color, normal, and packed surface maps were converted to mipmapped KTX2 textures. [Forest Ground 01](https://polyhaven.com/a/forrest_ground_01) · [Tree Bark 03](https://polyhaven.com/a/tree_bark_03) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
-- **Dead Tree** by Quaternius, [asset page](https://poly.pizza/m/16MPvqwlmE), [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The original GLB is included at `assets/models/dead_tree.glb`. Collision geometry is derived at runtime.
+- **Dead tree** is an original Forma model with exposed roots, crooked forks, and a split leader. Rebuild it with `forma eval sim/assets/dead_tree.forma --out assets/models/dead_tree.glb`.
 - **T-shirt plastic bag** and **hooded raincoat** from the local `nedo-physics` reference project. This project reuses its procedural bag geometry and baked raincoat mesh, with per-vertex colors for this scene.
 - **Heart-print underwear** is a Forma briefs model with an open waist, two leg openings, and a repeating red heart print baked into the fabric’s vertex colors.
 - **Teddy bear** is a closed Forma plush shell with rounded ears, a pale muzzle, and contrasting paw pads.
