@@ -39,9 +39,9 @@ just record xpbd xpbd.mp4 12 4
 just record nedo nedo.mp4 12 4
 ```
 
-The comparison shows XPBD on the left and NeDO on the right. Both runs use the same camera and switch off the wind at 4 seconds, then show 8 seconds of cloth falling and settling under gravity and contact.
+The comparison shows XPBD on top and NeDO below. Both runs use the same camera and switch off the wind at 4 seconds, then show 8 seconds of cloth falling and settling under gravity and contact.
 
-https://github.com/user-attachments/assets/8fa86c97-923e-46c1-9cc5-c396e48f0859
+https://github.com/user-attachments/assets/93d34cc2-3d7d-4c84-b7a6-f5a1e91f83f0
 
 [Open the comparison video (MP4)](assets/media/xpbd-vs-nedo.mp4)
 
