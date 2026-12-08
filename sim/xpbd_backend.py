@@ -5,7 +5,7 @@ import warp as wp
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from physics import CLOTH_DENSITY, CONTACT_MARGIN, FRAME_DT, SUBSTEPS, warp_stream
+from physics import CONTACT_MARGIN, FILM_BENDING, FRAME_DT, SUBSTEPS, warp_stream
 
 
 @wp.kernel(enable_backward=False)
@@ -113,15 +113,8 @@ def _finish(
     current[i] = predicted[i]
 
 
-def _cloth_constraints(positions, faces, h):
-    triangles = positions[faces]
-    area = np.linalg.norm(np.cross(triangles[:, 1] - triangles[:, 0],
-                                   triangles[:, 2] - triangles[:, 0]), axis=1) * 0.5
-    mass = np.zeros(len(positions), dtype=np.float32)
-    np.add.at(mass, faces.ravel(), np.repeat(area * CLOTH_DENSITY / 3, 3))
-    mass = mass.clip(min=1e-9)
-    # Group directed triangle edges by their endpoints. An interior edge has
-    # two opposite vertices, whose distance acts as the bending constraint.
+def _cloth_constraints(positions, faces, h, materials):
+    mass = materials.face_mass(positions, faces)
     ends = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
     opposite = np.concatenate([faces[:, 2], faces[:, 0], faces[:, 1]])
     ends.sort(axis=1)
@@ -131,7 +124,10 @@ def _cloth_constraints(positions, faces, h):
     bend = np.column_stack((opposite[order[hinges]], opposite[order[hinges + 1]]))
     edges = np.concatenate((stretch, bend)).astype(np.int32)
     rest = np.linalg.norm(positions[edges[:, 0]] - positions[edges[:, 1]], axis=1)
-    alpha = np.concatenate((np.full(len(stretch), 4e-6), np.full(len(bend), 0.07))) / h**2
+    # Compliance is the inverse stiffness. The film defaults (4e-6 stretch,
+    # 0.07 bend) scale with each object's relative stretch and bending rigidity.
+    alpha = np.concatenate((4e-6 / materials.stretch[stretch[:, 0]],
+                            0.07 * FILM_BENDING / materials.bending[bend[:, 0]])) / h**2
     degree = np.bincount(edges.ravel(), minlength=len(positions)).clip(min=1)
     graph = coo_matrix((np.ones(len(stretch)), stretch.T), shape=(len(positions), len(positions)))
     _, owner = connected_components(graph, directed=False)
@@ -141,7 +137,7 @@ def _cloth_constraints(positions, faces, h):
 class XpbdBackend:
     """Position-based solver with compliant cloth constraints and Warp contacts."""
 
-    def __init__(self, positions, faces, tree, arena, iterations):
+    def __init__(self, positions, faces, tree, arena, iterations, materials):
         wp.init()
         self.arena = arena
         self.device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
@@ -153,7 +149,7 @@ class XpbdBackend:
         def tensor(data):
             return torch.as_tensor(data, device=self.device)
 
-        mass, edges, rest, alpha, inv_degree, owners = _cloth_constraints(positions, faces, self.h)
+        mass, edges, rest, alpha, inv_degree, owners = _cloth_constraints(positions, faces, self.h, materials)
         self.mass = tensor(mass)[:, None]
         self.rest = tensor(positions)
         self.positions = self.rest.clone()

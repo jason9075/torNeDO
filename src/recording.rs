@@ -116,7 +116,6 @@ fn record(output: &Path, frames: u32, wind_off_at: Option<u32>) -> Result<()> {
         16.0,
         0.24,
         -0.18,
-        false,
     ))
     .insert_resource(link::Link(shared.clone()))
     .add_systems(Update, (load_topology, apply_frame, storm::animate).chain());

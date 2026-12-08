@@ -34,6 +34,26 @@ pub fn setup_gizmos(mut configs: ResMut<GizmoConfigStore>) {
     config.line.width = 1.5;
 }
 
+/// Applies the shared dark panel theme once per caller.
+pub fn style(ctx: &egui::Context, styled: &mut bool) {
+    if *styled {
+        return;
+    }
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        style.visuals.widgets.noninteractive.fg_stroke.color = TEXT;
+        style.visuals.widgets.inactive.fg_stroke.color = TEXT;
+        style.visuals.weak_text_color = Some(MUTED);
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
+    });
+    *styled = true;
+}
+
 pub fn draw_panel(
     mut contexts: EguiContexts,
     mut panel: ResMut<DebugPanel>,
@@ -46,23 +66,10 @@ pub fn draw_panel(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
-    if !*styled {
-        ctx.set_theme(egui::Theme::Dark);
-        ctx.style_mut_of(egui::Theme::Dark, |style| {
-            style.visuals.widgets.noninteractive.fg_stroke.color = TEXT;
-            style.visuals.widgets.inactive.fg_stroke.color = TEXT;
-            style.visuals.weak_text_color = Some(MUTED);
-            style
-                .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
-        });
-        *styled = true;
-    }
+    style(ctx, &mut styled);
     let panel = &mut *panel;
     let applied_wind = (scene.strength * 100.0).round();
+    let wind_on = scene.wind_on;
     let wind = &mut scene.wind;
     let screen = ctx.content_rect();
     let y = if screen.height() >= 720.0 {
@@ -124,7 +131,9 @@ pub fn draw_panel(
                 }
                 ui.weak(format!("Applied {applied_wind:.0}%"));
             });
-            if wind.is_calm() {
+            if !wind_on {
+                ui.weak("Wind is switched off (Space).");
+            } else if wind.is_calm() {
                 ui.weak("Cloth still responds to gravity and contact.");
             }
             ui.add_space(6.0);

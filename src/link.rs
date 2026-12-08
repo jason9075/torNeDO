@@ -139,6 +139,9 @@ pub struct Shared {
     pub switch_result: Option<Result<(), String>>,
     pub input: Input,
     pub error: Option<String>,
+    /// Replies received since connecting, and the latest request-to-reply time.
+    pub ticks: u64,
+    pub round_trip_ms: f32,
 }
 
 #[derive(Resource)]
@@ -327,8 +330,11 @@ fn run(stream: UnixStream, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
             copy
         };
         let (frame, error) = connection.request(input)?;
+        let round_trip_ms = start.elapsed().as_secs_f32() * 1000.0;
         {
             let mut shared = shared.lock().unwrap();
+            shared.ticks += 1;
+            shared.round_trip_ms = round_trip_ms;
             if let Some(requested) = input.backend {
                 shared.switch_result = Some(if !error.is_empty() {
                     Err(String::from_utf8_lossy(&error).into_owned())

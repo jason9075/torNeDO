@@ -3,3 +3,8 @@ __pycache__/
 *.pyc
 /nedo/
 /.venv/
+
+# Agent instructions
+# Canonical source: .agents/AGENTS.md — tool-specific files are symlinks
+!.agents/
+!.agents/AGENTS.md

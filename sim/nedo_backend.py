@@ -12,6 +12,10 @@ import warp as wp
 
 from physics import CLOTH_DENSITY, CONTACT_MARGIN, FRAME_DT, SUBSTEPS
 
+# Upper bound on a NeDO hinge weight; stiffer hinges leave the learned
+# solver's stable range and are clamped.
+NEDO_MAX_HINGE = 2e-3
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_NEDO = ROOT / "nedo" if (ROOT / "nedo").is_dir() else ROOT.parent / "nedo-physics" / "nedo"
 NEDO = Path(os.environ.get("NEDO_ROOT", DEFAULT_NEDO)).expanduser().resolve()
@@ -114,7 +118,7 @@ def _arena_bodies(arena):
 class NedoBackend:
     """Run NeDO's learned cloth solver with a mutable external acceleration field."""
 
-    def __init__(self, positions, faces, tree, arena, iterations):
+    def __init__(self, positions, faces, tree, arena, iterations, materials):
         self.device = resolve_device()
         config = load_config(CONFIG)
         material = replace(config.material, density=CLOTH_DENSITY, tri_ke=10, tri_ka=20,
@@ -129,6 +133,13 @@ class NedoBackend:
         indices = torch.as_tensor(faces, device=self.device)
         model = ModelBuilder(self.rest, indices).build(material, physics,
                                                        filter_rings=solver_config.filter_rings)
+        # Per-object mass and bending stiffness. NeDO bends toward a flat rest
+        # angle and has one global stretch stiffness, so stretch is not per object.
+        hinges = model.bending_indices.cpu().numpy()
+        model.vertex_mass = torch.as_tensor(materials.face_mass(positions, faces), device=self.device)
+        model.bending_weight = torch.as_tensor(
+            np.minimum(materials.hinge_weight(positions, hinges[:, :2], hinges[:, 2:]), NEDO_MAX_HINGE),
+            device=self.device)
         self.mass = model.vertex_mass.clamp_min(1e-9)[:, None]
         weights = inference_weights(load_checkpoint(CHECKPOINT))
         network = LearnedOptimizer(**weights["config"]["network"]).to(self.device).eval()

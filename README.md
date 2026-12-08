@@ -19,25 +19,16 @@ By default the app looks for NeDO at `torNeDO/nedo` first, then at the sibling `
 
 | Control | Action |
 | --- | --- |
-| Space or Pause / Resume simulation | Pause or resume the storm and cloth together |
-| Q / E or - / + | Adjust wind strength from 0% to 150% in ten-point steps |
+| Space or Wind on / off | Switch the wind off (calm air) or back on at the tuned strength |
+| P or Pause / Resume | Pause or resume the storm and cloth together |
 | F1 or Tuning | Open the storm tuning and debug panel |
+| F2 or Performance | Open the performance panel |
 | B or Use XPBD / Use NeDO | Switch cloth solvers while the scene is running or paused |
-| C or Switch view | Switch between the wide view and a close view of the branches |
-| Right drag | Look around from the current camera position |
-| Scroll | Zoom along the current view direction |
 | R or Reset | Return the debris to the ground and restart the storm |
 
 The debris is already on the ground when the scene loads. The tornado starts automatically and reaches the selected wind strength after two simulated seconds. The vortex stays centered on the trunk throughout the simulation.
 
-## Offline recording
-
-Use `just record BACKEND OUTPUT.mp4 [SECONDS] [WIND_OFF_AT]` with FFmpeg installed. The recorder runs without a window and produces a 960 × 540 H.264 video at 30 fps. It starts with the cloth on the ground and advances the 60 Hz simulation by two ticks per video frame. The default duration is 12 seconds. Pass `WIND_OFF_AT` as a whole number of simulated seconds to cut the wind to 0% while the solver keeps running.
-
-```sh
-just record xpbd xpbd.mp4 12 4
-just record nedo nedo.mp4 12 4
-```
+## Solver comparison
 
 The comparison shows XPBD on top and NeDO below. Both runs use the same camera and switch off the wind at 4 seconds, then show 8 seconds of cloth falling and settling under gravity and contact.
 
@@ -49,7 +40,7 @@ https://github.com/user-attachments/assets/93d34cc2-3d7d-4c84-b7a6-f5a1e91f83f0
 
 Press **F1** to open the tuning panel. Wind strength scales the whole field. **Circulation** controls flow around the trunk, **Inflow** controls flow toward it, **Updraft** controls vertical air speed, and **Gusts** controls variation in the updraft. Each slider ranges from 0% to 150%. **Restore defaults** sets all five to 100%.
 
-**No wind** sets wind strength to exactly 0% and hides the dust funnel. Cloth continues moving under gravity, still-air drag, and contact. Use **Reset** with wind set to 0% to start with the debris on the ground in calm air. Tuning applies while running or paused and carries across resets and solver switches.
+Switching the wind off with **Space**, or pressing **No wind** in the tuning panel, stops all airflow and hides the wind curves. Space keeps the tuned strength, so switching the wind back on restores it. Cloth continues moving under gravity, still-air drag, and contact. Use **Reset** with the wind off to start with the debris on the ground in calm air. Tuning applies while running or paused and carries across resets and solver switches.
 
 Each debug layer can be toggled independently and stays visible when the panel is closed.
 
@@ -65,9 +56,9 @@ Each debug layer can be toggled independently and stays visible when the panel i
 - NeDO uses the learned solver from the reference project. XPBD uses compliant stretch and bend constraints, ground and tree contact, and approximate particle contact between separate cloth meshes.
 - The invisible arena spans 14 × 14 m with a ceiling at 7.7 m. Both solvers apply ground, side-wall, and ceiling contact. Gentle slopes and a shallow swale surround the level physics arena.
 - `sim/tree.py` derives collision geometry from the same GLB that Bevy displays. It welds the vertices of the closed tree mesh for collision queries. Tree contact and friction let the cloth slide over or fall away from a branch as it moves.
-- The Python server sends one set of positions per simulation tick through a Unix socket. Bevy updates the cloth meshes and visualizes the vortex with dust particles driven by the server's storm position and elapsed time.
+- The Python server sends one set of positions per simulation tick through a Unix socket. Bevy updates the cloth meshes and visualizes the vortex with spiraling wind curves driven by the server's storm position and elapsed time.
 
-To add a debris type, register a loader in `sim/debris.py` that returns triangle mesh vertices, faces, per-vertex colors, and a wind coupling factor. Add entries in `PLACEMENTS` with ground-plane coordinates and an orientation. The placement code aligns each mesh's lowest vertex with the ground contact margin. The socket protocol and renderer consume the resulting topology without requiring Rust mesh code for each debris type.
+To add a debris type, register a loader in `sim/debris.py` that returns triangle mesh vertices, faces, and per-vertex colors, and give it a `Fabric` in `FABRICS`: areal density (kg/m²), bending rigidity (N·m), stretch relative to woven cloth, the fraction of the wind it catches, and, for a closed stuffed shell such as the teddy bear, a stuffing firmness that holds its volume. Parts that must stay rigid, such as the umbrella shaft, are marked with the loader's `rigid` vertex mask and are held to a rigid motion after every frame. Add entries in `PLACEMENTS` with ground-plane coordinates and an orientation. The placement code aligns each mesh's lowest vertex with the ground contact margin. The socket protocol and renderer consume the resulting topology without requiring Rust mesh code for each debris type.
 
 ## Verification
 

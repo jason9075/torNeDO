@@ -1,6 +1,7 @@
 mod debug_panel;
 mod environment;
 mod link;
+mod perf_panel;
 mod recording;
 mod storm;
 mod ui;
@@ -9,6 +10,7 @@ use bevy::{
     app::{AppExit, PluginGroupBuilder},
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
+    diagnostic::{FrameTimeDiagnosticsPlugin, SystemInformationDiagnosticsPlugin},
     gltf::GltfAssetLabel,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     mesh::{Indices, PrimitiveTopology},
@@ -18,6 +20,7 @@ use bevy_egui::{EguiPlugin, EguiPrimaryContextPass, input::EguiWantsInput};
 
 use debug_panel::{DebugPanel, DebugScene};
 use link::{Backend, Link, WindSettings};
+use perf_panel::PerfPanel;
 
 const SKY: Color = Color::srgb(0.26, 0.34, 0.36);
 
@@ -41,23 +44,31 @@ fn main() -> AppExit {
         }),
         ..default()
     }));
-    app.add_plugins(EguiPlugin::default())
-        .add_systems(EguiPrimaryContextPass, debug_panel::draw_panel)
-        .add_systems(Startup, (ui::setup, debug_panel::setup_gizmos))
-        .add_systems(
-            Update,
-            (
-                link::watch_server,
-                load_topology,
-                ui::input,
-                apply_frame,
-                control_camera,
-                storm::animate,
-                ui::refresh,
-                debug_panel::draw_layers,
-            )
-                .chain(),
-        );
+    app.add_plugins((
+        EguiPlugin::default(),
+        FrameTimeDiagnosticsPlugin::new(perf_panel::HISTORY),
+        SystemInformationDiagnosticsPlugin,
+    ))
+    .add_systems(
+        EguiPrimaryContextPass,
+        (debug_panel::draw_panel, perf_panel::draw_panel),
+    )
+    .add_systems(Startup, (ui::setup, debug_panel::setup_gizmos))
+    .add_systems(
+        Update,
+        (
+            link::watch_server,
+            load_topology,
+            ui::input,
+            apply_frame,
+            control_camera,
+            storm::animate,
+            ui::refresh,
+            debug_panel::draw_layers,
+            perf_panel::sample,
+        )
+            .chain(),
+    );
     link::start(&mut app);
     app.run()
 }
@@ -73,6 +84,7 @@ fn scene_app(plugins: PluginGroupBuilder) -> App {
     .init_resource::<CameraView>()
     .init_resource::<DebugPanel>()
     .init_resource::<DebugScene>()
+    .init_resource::<PerfPanel>()
     .add_systems(Startup, (setup, environment::terrain, storm::setup));
     app
 }
@@ -83,6 +95,7 @@ struct SceneState {
     ready: bool,
     reset: bool,
     wind: WindSettings,
+    wind_on: bool,
     elapsed: f32,
     center: Vec3,
     strength: f32,
@@ -100,6 +113,7 @@ impl Default for SceneState {
             ready: false,
             reset: false,
             wind: WindSettings::default(),
+            wind_on: true,
             elapsed: 0.0,
             center: Vec3::ZERO,
             strength: 0.0,
@@ -109,6 +123,17 @@ impl Default for SceneState {
             switching: None,
             switch_error: None,
         }
+    }
+}
+
+impl SceneState {
+    /// The wind sent to the server: the tuned field, or calm air while the wind is switched off.
+    fn applied_wind(&self) -> WindSettings {
+        let mut wind = self.wind;
+        if !self.wind_on {
+            wind.strength = 0;
+        }
+        wind
     }
 }
 
@@ -127,23 +152,21 @@ struct CameraView {
     yaw: f32,
     pitch: f32,
     zoom_distance: f32,
-    detail: bool,
 }
 
 impl Default for CameraView {
     fn default() -> Self {
-        Self::from_preset(Vec3::new(0.28, 2.25, 0.0), 12.5, 0.24, -0.095, false)
+        Self::from_preset(Vec3::new(0.28, 2.25, 0.0), 12.5, 0.24, -0.095)
     }
 }
 
 impl CameraView {
-    fn from_preset(target: Vec3, zoom_distance: f32, yaw: f32, pitch: f32, detail: bool) -> Self {
+    fn from_preset(target: Vec3, zoom_distance: f32, yaw: f32, pitch: f32) -> Self {
         let mut view = Self {
             position: target,
             yaw,
             pitch,
             zoom_distance,
-            detail,
         };
         view.position += view.rotation() * Vec3::Z * zoom_distance;
         view
@@ -152,18 +175,11 @@ impl CameraView {
     fn rotation(&self) -> Quat {
         Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.0)
     }
-
-    fn toggle_view(&mut self) {
-        if self.detail {
-            *self = Self::default();
-        } else {
-            *self = Self::from_preset(Vec3::new(0.48, 2.55, 0.15), 7.1, 0.18, -0.01, true);
-        }
-    }
 }
 
 fn control_camera(
-    buttons: Res<ButtonInput<MouseButton>>,
+    (buttons, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
+    time: Res<Time>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     egui_input: Res<EguiWantsInput>,
@@ -182,6 +198,16 @@ fn control_camera(
         let travel = view.zoom_distance - distance;
         view.position += rotation * Vec3::NEG_Z * travel;
         view.zoom_distance = distance;
+    }
+    if !egui_input.wants_any_keyboard_input() {
+        let axis = |positive, negative| {
+            f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative))
+        };
+        // Fly along the view: W/S follow where the camera looks, pitch included.
+        let direction = rotation * Vec3::X * axis(KeyCode::KeyD, KeyCode::KeyA)
+            + rotation * Vec3::NEG_Z * axis(KeyCode::KeyW, KeyCode::KeyS)
+            + Vec3::Y * axis(KeyCode::KeyE, KeyCode::KeyQ);
+        view.position += direction.clamp_length_max(1.0) * (5.0 * time.delta_secs());
     }
     **camera = Transform::from_translation(view.position).with_rotation(rotation);
 }
@@ -237,7 +263,7 @@ fn load_topology(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut scene: ResMut<SceneState>,
-    mut debug: ResMut<DebugScene>,
+    (mut debug, mut perf): (ResMut<DebugScene>, ResMut<PerfPanel>),
 ) {
     let Some(topology) = link.0.lock().unwrap().topology.take() else {
         return;
@@ -258,6 +284,9 @@ fn load_topology(
     });
     let mut start = 0;
     for object in topology.objects {
+        perf.objects += 1;
+        perf.vertices += object.vertices;
+        perf.triangles += object.indices.len() / 3;
         let colors: Vec<_> = object
             .colors
             .iter()
@@ -303,7 +332,7 @@ fn apply_frame(
 ) {
     let mut shared = link.0.lock().unwrap();
     shared.input.enabled = scene.running;
-    shared.input.wind = scene.wind;
+    shared.input.wind = scene.applied_wind();
     shared.input.show_wind = panel.wind_vectors;
     shared.input.reset |= std::mem::take(&mut scene.reset);
     if let Some(result) = shared.switch_result.take() {
@@ -349,6 +378,8 @@ mod tests {
         buttons.press(MouseButton::Right);
         app.insert_resource(view)
             .insert_resource(buttons)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Time>()
             .insert_resource(AccumulatedMouseMotion {
                 delta: Vec2::new(40.0, -30.0),
             })
