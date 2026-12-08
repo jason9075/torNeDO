@@ -1,3 +1,4 @@
+mod debug_panel;
 mod environment;
 mod link;
 mod storm;
@@ -11,8 +12,10 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
+use bevy_egui::{EguiPlugin, EguiPrimaryContextPass, input::EguiWantsInput};
 
-use link::{Backend, Link};
+use debug_panel::{DebugPanel, DebugScene};
+use link::{Backend, Link, WindSettings};
 
 const SKY: Color = Color::srgb(0.26, 0.34, 0.36);
 
@@ -33,12 +36,22 @@ fn main() {
                 ..default()
             }),
     )
+    .add_plugins(EguiPlugin::default())
     .insert_resource(ClearColor(SKY))
     .init_resource::<SceneState>()
     .init_resource::<Orbit>()
+    .init_resource::<DebugPanel>()
+    .init_resource::<DebugScene>()
+    .add_systems(EguiPrimaryContextPass, debug_panel::draw_panel)
     .add_systems(
         Startup,
-        (setup, environment::terrain, storm::setup, ui::setup),
+        (
+            setup,
+            environment::terrain,
+            storm::setup,
+            ui::setup,
+            debug_panel::setup_gizmos,
+        ),
     )
     .add_systems(
         Update,
@@ -50,6 +63,7 @@ fn main() {
             orbit_camera,
             storm::animate,
             ui::refresh,
+            debug_panel::draw_layers,
         )
             .chain(),
     );
@@ -62,7 +76,7 @@ struct SceneState {
     running: bool,
     ready: bool,
     reset: bool,
-    intensity: f32,
+    wind: WindSettings,
     elapsed: f32,
     center: Vec3,
     strength: f32,
@@ -79,7 +93,7 @@ impl Default for SceneState {
             running: false,
             ready: false,
             reset: false,
-            intensity: 1.0,
+            wind: WindSettings::default(),
             elapsed: 0.0,
             center: Vec3::ZERO,
             strength: 0.0,
@@ -149,14 +163,17 @@ fn orbit_camera(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
+    egui_input: Res<EguiWantsInput>,
     mut orbit: ResMut<Orbit>,
     mut camera: Single<&mut Transform, With<ViewCamera>>,
 ) {
-    if buttons.pressed(MouseButton::Right) {
-        orbit.yaw -= motion.delta.x * 0.006;
-        orbit.pitch = (orbit.pitch + motion.delta.y * 0.005).clamp(-0.23, 1.3);
+    if !egui_input.wants_any_pointer_input() {
+        if buttons.pressed(MouseButton::Right) {
+            orbit.yaw -= motion.delta.x * 0.006;
+            orbit.pitch = (orbit.pitch + motion.delta.y * 0.005).clamp(-0.23, 1.3);
+        }
+        orbit.radius = (orbit.radius * (-scroll.delta.y * 0.09).exp()).clamp(4.0, 42.0);
     }
-    orbit.radius = (orbit.radius * (-scroll.delta.y * 0.09).exp()).clamp(4.0, 42.0);
     **camera = orbit.transform();
 }
 
@@ -211,6 +228,7 @@ fn load_topology(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut scene: ResMut<SceneState>,
+    mut debug: ResMut<DebugScene>,
 ) {
     let Some(topology) = link.0.lock().unwrap().topology.take() else {
         return;
@@ -261,6 +279,7 @@ fn load_topology(
     }
     scene.backend = topology.backend;
     scene.cuda = topology.device == "cuda";
+    debug.topology = Some(topology.debug);
     scene.ready = true;
     scene.running = true;
 }
@@ -270,10 +289,13 @@ fn apply_frame(
     mut meshes: ResMut<Assets<Mesh>>,
     mut cloth: Query<(&ClothMesh, &Mesh3d, &mut Visibility)>,
     mut scene: ResMut<SceneState>,
+    panel: Res<DebugPanel>,
+    mut debug: ResMut<DebugScene>,
 ) {
     let mut shared = link.0.lock().unwrap();
     shared.input.enabled = scene.running;
-    shared.input.intensity = scene.intensity;
+    shared.input.wind = scene.wind;
+    shared.input.show_wind = panel.wind_vectors;
     shared.input.reset |= std::mem::take(&mut scene.reset);
     if let Some(result) = shared.switch_result.take() {
         scene.switching = None;
@@ -286,6 +308,7 @@ fn apply_frame(
     scene.elapsed = frame.time;
     scene.center = frame.center;
     scene.strength = frame.strength;
+    debug.wind_velocities = frame.wind_velocities;
     if frame.backend != scene.backend || frame.time == 0.0 {
         scene.ms = 0.0;
     } else if frame.ms > 0.0 {

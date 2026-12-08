@@ -6,8 +6,13 @@ use bevy::{
     ui::Pressed,
     ui_widgets::{Activate, Button, observe},
 };
+use bevy_egui::input::EguiWantsInput;
 
-use crate::{Orbit, SceneState, link::Link};
+use crate::{
+    Orbit, SceneState,
+    debug_panel::DebugPanel,
+    link::{Link, WindSettings},
+};
 
 const INK: Color = Color::srgb(0.89, 0.94, 0.90);
 const MUTED: Color = Color::srgb(0.64, 0.74, 0.70);
@@ -25,6 +30,7 @@ pub enum Action {
     Strong,
     Camera,
     SwitchBackend,
+    Tuning,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -126,7 +132,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     parent.spawn(button(
                         &font,
                         Action::Toggle,
-                        "Start storm",
+                        "Start simulation",
                         true,
                         Some(Readout::Toggle),
                     ));
@@ -175,6 +181,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 }))
                 .with_children(|parent| {
                     parent.spawn(button(&font, Action::Camera, "Switch view  C", false, None));
+                    parent.spawn(button(&font, Action::Tuning, "Tuning  F1", false, None));
                     parent.spawn(text(
                         &font,
                         "Right drag  Orbit    /    Scroll  Zoom",
@@ -211,13 +218,20 @@ fn click(
     link: Res<Link>,
     mut scene: ResMut<SceneState>,
     mut orbit: ResMut<Orbit>,
+    mut panel: ResMut<DebugPanel>,
 ) {
     if let Ok(&action) = actions.get(event.entity) {
-        apply(action, &mut scene, &mut orbit, &link);
+        apply(action, &mut scene, &mut orbit, &link, &mut panel);
     }
 }
 
-fn apply(action: Action, scene: &mut SceneState, orbit: &mut Orbit, link: &Link) {
+fn apply(
+    action: Action,
+    scene: &mut SceneState,
+    orbit: &mut Orbit,
+    link: &Link,
+    panel: &mut DebugPanel,
+) {
     match action {
         Action::Toggle if scene.ready => scene.running = !scene.running,
         Action::Reset => {
@@ -225,13 +239,17 @@ fn apply(action: Action, scene: &mut SceneState, orbit: &mut Orbit, link: &Link)
             scene.reset = true;
             scene.switch_error = None;
         }
-        Action::Calm => scene.intensity = (scene.intensity - 0.1).max(0.5),
-        Action::Strong => scene.intensity = (scene.intensity + 0.1).min(1.5),
+        Action::Calm => scene.wind.strength = scene.wind.strength.saturating_sub(10),
+        Action::Strong => {
+            scene.wind.strength = (scene.wind.strength + 10).min(WindSettings::MAX_PERCENT)
+        }
         Action::Camera => orbit.toggle_view(),
+        Action::Tuning => panel.open = !panel.open,
         Action::SwitchBackend if scene.ready && scene.switching.is_none() => {
             let mut shared = link.0.lock().unwrap();
             if shared.error.is_none() {
                 let next = scene.backend.other();
+                shared.input.wind = scene.wind;
                 shared.input.backend = Some(next);
                 scene.switching = Some(next);
                 scene.switch_error = None;
@@ -243,21 +261,28 @@ fn apply(action: Action, scene: &mut SceneState, orbit: &mut Orbit, link: &Link)
 
 pub fn input(
     keys: Res<ButtonInput<KeyCode>>,
+    egui_input: Res<EguiWantsInput>,
     link: Res<Link>,
     mut buttons: Query<(&Hovered, Has<Pressed>, &Action, &mut BackgroundColor)>,
     mut scene: ResMut<SceneState>,
     mut orbit: ResMut<Orbit>,
+    mut panel: ResMut<DebugPanel>,
 ) {
-    for (key, action) in [
-        (KeyCode::Space, Action::Toggle),
-        (KeyCode::KeyR, Action::Reset),
-        (KeyCode::KeyQ, Action::Calm),
-        (KeyCode::KeyE, Action::Strong),
-        (KeyCode::KeyC, Action::Camera),
-        (KeyCode::KeyB, Action::SwitchBackend),
-    ] {
-        if keys.just_pressed(key) {
-            apply(action, &mut scene, &mut orbit, &link);
+    if keys.just_pressed(KeyCode::F1) {
+        panel.open = !panel.open;
+    }
+    if !egui_input.wants_any_keyboard_input() {
+        for (key, action) in [
+            (KeyCode::Space, Action::Toggle),
+            (KeyCode::KeyR, Action::Reset),
+            (KeyCode::KeyQ, Action::Calm),
+            (KeyCode::KeyE, Action::Strong),
+            (KeyCode::KeyC, Action::Camera),
+            (KeyCode::KeyB, Action::SwitchBackend),
+        ] {
+            if keys.just_pressed(key) {
+                apply(action, &mut scene, &mut orbit, &link, &mut panel);
+            }
         }
     }
 
@@ -290,13 +315,14 @@ pub fn refresh(scene: Res<SceneState>, link: Res<Link>, mut labels: Query<(&Read
                     format!("Solver switch failed · {error}")
                 }
                 None if !scene.running => "Paused".into(),
+                None if scene.wind.is_calm() => "Calm air".into(),
                 None if scene.elapsed < 2.0 => "Storm forming".into(),
                 None => "Storm active".into(),
             },
-            Readout::Toggle if scene.running => "Pause storm".into(),
-            Readout::Toggle if scene.elapsed > 0.0 => "Resume storm".into(),
-            Readout::Toggle => "Start storm".into(),
-            Readout::Strength => format!("Wind {:.0}%", scene.intensity * 100.0),
+            Readout::Toggle if scene.running => "Pause simulation".into(),
+            Readout::Toggle if scene.ready => "Resume simulation".into(),
+            Readout::Toggle => "Start simulation".into(),
+            Readout::Strength => format!("Wind {}%", scene.wind.strength),
             Readout::Clock => format!("{:.1} s", scene.elapsed),
             Readout::Engine if scene.ms >= 0.05 => {
                 format!("{} · {:.1} ms", scene.backend.label(), scene.ms)

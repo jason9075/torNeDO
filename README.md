@@ -19,14 +19,29 @@ By default the app looks for NeDO at `torNeDO/nedo` first, then at the sibling `
 
 | Control | Action |
 | --- | --- |
-| Space or Pause / Resume storm | Pause or resume the storm and cloth together |
-| Q / E or - / + | Adjust vortex strength from 50% to 150% |
+| Space or Pause / Resume simulation | Pause or resume the storm and cloth together |
+| Q / E or - / + | Adjust wind strength from 0% to 150% in ten-point steps |
+| F1 or Tuning | Open the storm tuning and debug panel |
 | B or Use XPBD / Use NeDO | Switch cloth solvers while the scene is running or paused |
 | C or Switch view | Switch between the wide view and a close view of the branches |
 | Right drag / scroll | Orbit the camera / zoom |
 | R or Reset | Return the debris to the ground and restart the storm |
 
 The debris is already on the ground when the scene loads. The tornado starts automatically and reaches the selected wind strength after two simulated seconds. The vortex stays centered on the trunk throughout the simulation.
+
+## Storm tuning
+
+Press **F1** to open the tuning panel. Wind strength scales the whole field. **Circulation** controls flow around the trunk, **Inflow** controls flow toward it, **Updraft** controls vertical air speed, and **Gusts** controls variation in the updraft. Each slider ranges from 0% to 150%. **Restore defaults** sets all five to 100%.
+
+**No wind** sets wind strength to exactly 0% and hides the dust funnel. Cloth continues moving under gravity, still-air drag, and contact. Use **Reset** with wind set to 0% to start with the debris on the ground in calm air. Tuning applies while running or paused and carries across resets and solver switches.
+
+Each debug layer can be toggled independently and stays visible when the panel is closed.
+
+| Layer | Shows |
+| --- | --- |
+| Wind vectors | Airflow direction and speed sampled by physics at three heights. Arrow length represents speed. |
+| Arena bounds | The floor, four invisible side walls, and ceiling. |
+| Tree collider | The collision mesh used by NeDO and XPBD. |
 
 ## Simulation
 
@@ -42,7 +57,7 @@ To add a debris type, register a loader in `sim/debris.py` that returns triangle
 
 Run `just check` for Rust formatting and linting. Run `just test nedo` or `just test xpbd` for the selected solver. Run `just test switch` to verify a two-way live handoff. The smoke tests use the same Python environment as the app.
 
-The test verifies initial ground placement, a fixed vortex center, debris lift, free motion in calm air, pause, replay after reset, and containment under a sustained gust.
+The test verifies initial ground placement, the wind controls and zero airflow, debris lift, free motion in calm air, pause, replay after reset, and containment under a sustained gust.
 
 ## Asset credits
 

@@ -2,10 +2,11 @@
 import argparse
 
 import numpy as np
+import torch
 from trimesh.proximity import closest_point_naive
 
 from physics import ARENA, BACKENDS, CONTACT_MARGIN, FRAME_DT, create_backend
-from tornado import Tornado
+from tornado import STORM_CENTER, WIND_SAMPLES, Tornado, WindSettings, air_velocity
 from tree import collision_mesh
 
 
@@ -16,11 +17,34 @@ def check_arena(positions):
     assert positions[:, 1].max() <= ARENA.ceiling + 0.02, "Cloth crossed the ceiling"
 
 
+def check_wind_controls():
+    t = 3.0
+    for calm in (WindSettings(strength=0.0), WindSettings(circulation=0.0, inflow=0.0, updraft=0.0)):
+        strength = calm.effective_strength(1.0)
+        assert strength == 0.0
+        assert torch.count_nonzero(air_velocity(WIND_SAMPLES, t, STORM_CENTER, strength, calm)) == 0
+
+    probe = torch.tensor([[1.0, 1.0, 0.0]])
+    circulation = WindSettings(inflow=0.0, updraft=0.0)
+    inflow = WindSettings(circulation=0.0, updraft=0.0)
+    updraft = WindSettings(circulation=0.0, inflow=0.0, gusts=0.0)
+    x, y, z = air_velocity(probe, t, STORM_CENTER, 1.0, circulation)[0]
+    assert x == y == 0.0 and z < 0.0
+    x, y, z = air_velocity(probe, t, STORM_CENTER, 1.0, inflow)[0]
+    assert y == z == 0.0 and x < 0.0
+    steady = air_velocity(probe, t, STORM_CENTER, 1.0, updraft)
+    x, y, z = steady[0]
+    assert x == z == 0.0 and y > 0.0
+    torch.testing.assert_close(air_velocity(probe, t + 0.5, STORM_CENTER, 1.0, updraft), steady)
+    gusty = WindSettings(circulation=0.0, inflow=0.0)
+    assert not torch.equal(air_velocity(probe, t, STORM_CENTER, 1.0, gusty), steady)
+
+
 def check_storm_lift(sim, grounded, frames):
     ground_heights = np.array([grounded[span, 1].mean() for span, _, _ in sim.objects])
     peak_heights = ground_heights.copy()
     for _ in range(frames):
-        _, center, _ = sim.step(True, 1.0)
+        _, center, _ = sim.step(True)
         np.testing.assert_array_equal(center, [0.0, 0.0, 0.0])
         positions = sim.positions()
         check_arena(positions)
@@ -31,8 +55,9 @@ def check_storm_lift(sim, grounded, frames):
 
 
 def check_calm_motion(sim, airborne):
+    calm = WindSettings(strength=0.0)
     frames = sim.frames
-    assert sim.step(False, 0.0)[2] == 0.0
+    assert sim.step(False, calm)[2] == 0.0
     np.testing.assert_array_equal(sim.positions(), airborne)
 
     # A vertex supported by the tree or arena can legitimately stay still.
@@ -41,7 +66,7 @@ def check_calm_motion(sim, airborne):
     suspended = interior & (airborne[:, 1] > 1.75) & (airborne[:, 1] < ARENA.ceiling - 0.03)
     assert np.any(suspended), "The calm-motion fixture needs airborne cloth"
     for _ in range(60):
-        _, _, strength = sim.step(True, 0.0)
+        _, _, strength = sim.step(True, calm)
         assert strength == 0.0
         positions = sim.positions()
         check_arena(positions)
@@ -83,24 +108,25 @@ def check_live_switch():
     sim = Tornado("xpbd")
     sim.warm_up()
     for _ in range(180):
-        sim.step(True, 0.9)
-    for target in ("nedo", "xpbd"):
+        sim.step(True, WindSettings(strength=0.9))
+    for target, wind in (("nedo", WindSettings(strength=0.0)),
+                         ("xpbd", WindSettings(strength=0.9, inflow=0.7))):
         positions = sim.positions().copy()
         velocity = sim.backend.velocity.cpu().numpy().copy()
         frames = sim.frames
         assert np.any(velocity), "The handoff fixture must include moving cloth"
 
-        sim.switch_backend(target, 0.9)
+        sim.switch_backend(target, wind)
         assert sim.backend_name == target
         assert sim.frames == frames
         np.testing.assert_array_equal(sim.positions(), positions)
         np.testing.assert_array_equal(sim.backend.velocity.cpu().numpy(), velocity)
 
-        t, _, strength = sim.step(False, 0.9)
+        t, _, strength = sim.step(False, wind)
         assert t == frames * FRAME_DT
-        assert strength == 0.9
+        assert strength == wind.strength
         np.testing.assert_array_equal(sim.positions(), positions)
-        sim.step(True, 0.9)
+        sim.step(True, wind)
         assert sim.frames == frames + 1
         check_arena(sim.positions())
     print("Passed: two-way live solver switch preserved motion and the storm clock.")
@@ -113,6 +139,7 @@ def main():
     if args.backend == "switch":
         check_live_switch()
         return
+    check_wind_controls()
     sim = Tornado(args.backend)
     sim.warm_up()
     grounded = sim.positions().copy()
@@ -122,20 +149,20 @@ def main():
     check_storm_lift(sim, grounded, 600)
 
     paused = sim.positions().copy()
-    t, _, strength = sim.step(False, 1.0)
+    t, _, strength = sim.step(False)
     assert t == 10.0
     assert strength == 1.0
     np.testing.assert_array_equal(sim.positions(), paused)
     check_calm_motion(sim, paused)
 
     sim.reset()
-    assert sim.step(False, 1.0)[0] == 0.0
+    assert sim.step(False)[0] == 0.0
     np.testing.assert_array_equal(sim.positions(), grounded)
     check_storm_lift(sim, grounded, 300)
     print(f"Scene passed ({args.backend}). Checking all four walls and the ceiling.", flush=True)
     del sim
     check_wall_contacts(args.backend)
-    print(f"Passed ({args.backend}): lift, free motion, pause, reset, and arena containment.")
+    print(f"Passed ({args.backend}): wind controls, lift, free motion, pause, reset, and arena containment.")
 
 
 if __name__ == "__main__":

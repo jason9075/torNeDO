@@ -94,7 +94,7 @@ pub fn animate(
 ) {
     let (handle, visibility) = &mut *funnel;
     let strength = scene.strength;
-    if strength < 0.015 {
+    if scene.wind.is_calm() || strength < 0.015 {
         **visibility = Visibility::Hidden;
         return;
     }
