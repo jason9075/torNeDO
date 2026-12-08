@@ -32,16 +32,16 @@ The debris is already on the ground when the scene loads. The tornado starts aut
 
 ## Offline recording
 
-Use `just record BACKEND OUTPUT.mp4 [SECONDS]` with FFmpeg installed. The recorder runs without a window and produces a 960 × 540 H.264 video at 30 fps. It starts with the cloth on the ground, uses the default wind settings, and advances the 60 Hz simulation by two ticks per video frame. The default duration is 12 seconds.
+Use `just record BACKEND OUTPUT.mp4 [SECONDS] [WIND_OFF_AT]` with FFmpeg installed. The recorder runs without a window and produces a 960 × 540 H.264 video at 30 fps. It starts with the cloth on the ground and advances the 60 Hz simulation by two ticks per video frame. The default duration is 12 seconds. Pass `WIND_OFF_AT` as a whole number of simulated seconds to cut the wind to 0% while the solver keeps running.
 
 ```sh
-just record xpbd xpbd.mp4
-just record nedo nedo.mp4
+just record xpbd xpbd.mp4 12 4
+just record nedo nedo.mp4 12 4
 ```
 
-The comparison shows XPBD on the left and NeDO on the right, using the same camera and simulation timestamps for 12 seconds.
+The comparison shows XPBD on the left and NeDO on the right. Both runs use the same camera and switch off the wind at 4 seconds, then show 8 seconds of cloth falling and settling under gravity and contact.
 
-https://github.com/user-attachments/assets/25d56af2-f975-45d5-99ec-d95264e4b549
+https://github.com/user-attachments/assets/8fa86c97-923e-46c1-9cc5-c396e48f0859
 
 [Open the comparison video (MP4)](assets/media/xpbd-vs-nedo.mp4)
 

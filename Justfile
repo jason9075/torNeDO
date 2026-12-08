@@ -7,8 +7,8 @@ run backend=(env_var_or_default("TORNEDO_BACKEND", "nedo")):
     TORNEDO_BACKEND={{quote(backend)}} cargo run --release --locked
 
 # Render a headless MP4 from a fresh simulation.
-record backend output seconds="12":
-    TORNEDO_BACKEND={{quote(backend)}} cargo run --release --locked -- --record {{quote(output)}} {{quote(seconds)}}
+record backend output seconds="12" wind_off_at="":
+    TORNEDO_BACKEND={{quote(backend)}} cargo run --release --locked -- --record {{quote(output)}} {{quote(seconds)}} {{if wind_off_at == "" { "" } else { "--wind-off-at " + quote(wind_off_at) } }}
 
 # Check Rust formatting and lint the release build.
 check:

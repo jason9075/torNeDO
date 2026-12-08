@@ -37,7 +37,7 @@ const HEIGHT: u32 = 540;
 const TICKS_PER_FRAME: u32 = 2;
 const FPS: u32 = link::SIM_HZ / TICKS_PER_FRAME;
 const DEFAULT_SECONDS: u32 = 12;
-const USAGE: &str = "Usage: tornedo [--record OUTPUT.mp4 [SECONDS]]";
+const USAGE: &str = "Usage: tornedo [--record OUTPUT.mp4 [SECONDS] [--wind-off-at SECONDS]]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -46,28 +46,40 @@ pub fn run(args: &[OsString]) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let [option, output, duration @ ..] = args else {
+    let [option, output, options @ ..] = args else {
         return Err(USAGE.into());
     };
-    if option != "--record" || duration.len() > 1 {
+    if option != "--record" {
         return Err(USAGE.into());
     }
     let output = Path::new(output);
     if output.extension() != Some(OsStr::new("mp4")) {
         return Err("Recording output must end in .mp4".into());
     }
-    let seconds = match duration.first() {
-        Some(value) => value.to_str().and_then(|value| value.parse::<u32>().ok()),
-        None => Some(DEFAULT_SECONDS),
+    let (duration, wind_off) = match options {
+        [duration @ .., flag, value] if flag == "--wind-off-at" => (duration, Some(value)),
+        _ => (options, None),
     };
-    let frames = seconds
-        .filter(|&seconds| seconds > 0)
-        .and_then(|seconds| seconds.checked_mul(FPS))
-        .ok_or("Recording duration must be a positive whole number of seconds")?;
-    record(output, frames)
+    let seconds = match duration {
+        [] => Some(DEFAULT_SECONDS),
+        [value] => value.to_str().and_then(|value| value.parse::<u32>().ok()),
+        _ => return Err(USAGE.into()),
+    }
+    .filter(|&seconds| seconds > 0 && seconds.checked_mul(FPS).is_some())
+    .ok_or("Recording duration must be a positive whole number of seconds")?;
+    let wind_off_at = wind_off
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|&cutoff| cutoff > 0 && cutoff < seconds)
+                .ok_or("--wind-off-at must be a whole number of seconds within the recording")
+        })
+        .transpose()?;
+    record(output, seconds * FPS, wind_off_at)
 }
 
-fn record(output: &Path, frames: u32) -> Result<()> {
+fn record(output: &Path, frames: u32, wind_off_at: Option<u32>) -> Result<()> {
     let mut encoder = Encoder::start(output)?;
     let mut server = link::launch()?;
     let (mut connection, topology) = server.connect()?;
@@ -76,6 +88,9 @@ fn record(output: &Path, frames: u32) -> Result<()> {
         "Recording {} at {WIDTH}×{HEIGHT}, {FPS} fps",
         first.backend.label()
     );
+    if let Some(second) = wind_off_at {
+        println!("Wind will turn off at {second} simulated seconds");
+    }
     let shared = Arc::new(Mutex::new(link::Shared {
         topology: Some(topology),
         latest: Some(first),
@@ -142,17 +157,25 @@ fn record(output: &Path, frames: u32) -> Result<()> {
         app.update();
     }
 
-    let input = link::Input {
+    let mut input = link::Input {
         enabled: true,
         ..default()
+    };
+    let wind_off_tick = wind_off_at.map(|second| u64::from(second) * u64::from(link::SIM_HZ));
+    let mut tick = 0;
+    let mut advance = || {
+        tick += 1;
+        if wind_off_tick == Some(tick) {
+            input.wind.strength = 0;
+        }
+        connection.request(input).map(|(frame, _)| frame)
     };
     for index in 0..frames {
         if index > 0 {
             for _ in 1..TICKS_PER_FRAME {
-                connection.request(input)?;
+                advance()?;
             }
-            let (frame, _) = connection.request(input)?;
-            shared.lock().unwrap().latest = Some(frame);
+            shared.lock().unwrap().latest = Some(advance()?);
         }
         encoder.write_frame(&capture(&mut app, &target)?)?;
         if (index + 1) % FPS == 0 {
