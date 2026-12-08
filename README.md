@@ -13,7 +13,7 @@ just run       # NeDO
 just run xpbd  # XPBD
 ```
 
-The solver is selected at launch and displayed in the lower-right readout. With Cargo, set `TORNEDO_BACKEND=xpbd` before `cargo run --release --locked` to select XPBD.
+The lower-right readout displays the active solver. Press `B` or click **Use XPBD** / **Use NeDO** to switch in the window. The simulation holds its current frame while the replacement solver loads, then continues with the same cloth positions, velocities, branch snags, and storm clock. With Cargo, set `TORNEDO_BACKEND=xpbd` before `cargo run --release --locked` to start with XPBD.
 
 By default the app looks for NeDO at `torNeDO/nedo` first, then at the sibling `nedo-physics/nedo`. Set `NEDO_ROOT` to the absolute path of another compatible checkout. Set `NEDO_PYTHON` to override the default interpreter at `$NEDO_ROOT/.venv/bin/python`. NeDO requires CUDA and its `2026-12-05.pt` checkpoint. XPBD uses CUDA when available and can also run on the CPU. An independent XPBD Python environment needs NumPy, SciPy, PyTorch, trimesh, and Warp.
 
@@ -21,6 +21,7 @@ By default the app looks for NeDO at `torNeDO/nedo` first, then at the sibling `
 | --- | --- |
 | Space or Pause / Resume storm | Pause or resume the storm and cloth together |
 | Q / E or - / + | Adjust vortex strength from 50% to 150% |
+| B or Use XPBD / Use NeDO | Switch cloth solvers while the scene is running or paused |
 | C or Switch view | Switch between the wide view and a close view of the branches |
 | Right drag / scroll | Orbit the camera / zoom |
 | R or Reset | Return the debris to the ground, clear snags, and restart the storm |
@@ -31,7 +32,7 @@ The debris is already on the ground when the scene loads. The tornado starts aut
 
 - `sim/tornado.py` converts tangential circulation, inward flow, updraft, and gusts into per-vertex acceleration. The solver interface in `sim/physics.py` exposes positions, velocities, masses, stepping, reset, and pin targets. The scene and socket protocol are shared by both solver adapters.
 - NeDO uses the learned solver from the reference project. XPBD uses compliant stretch and bend constraints, ground and tree contact, and approximate particle contact between separate cloth meshes.
-- The invisible arena spans 14 × 14 m with a ceiling at 7.7 m. Both solvers apply ground, side-wall, and ceiling contact. The visible terrain continues beyond the arena.
+- The invisible arena spans 14 × 14 m with a ceiling at 7.7 m. Both solvers apply ground, side-wall, and ceiling contact. Gentle slopes and a shallow swale surround the level physics arena.
 - `sim/tree.py` derives collision geometry from the same GLB that Bevy displays. It welds the vertices and caps the opening at the base for collision queries. A subset of the upper surface is eligible for snags.
 - When a cloth vertex passes within 5.5 cm of an eligible wooden branch, the simulation holds that vertex in place using a solver pin. The rest of the mesh continues to deform under wind, gravity, and contact. Snags stay in place until reset. This is a contact-based approximation of entanglement.
 - The Python server sends one set of positions per simulation tick through a Unix socket. Bevy updates the cloth meshes and visualizes the vortex with dust particles driven by the server's storm position and elapsed time.
@@ -40,7 +41,7 @@ To add a debris type, register a loader in `sim/debris.py` that returns triangle
 
 ## Verification
 
-Run `just check` for Rust formatting and linting. Run `just test nedo` or `just test xpbd` for the selected solver. The smoke test uses the same Python environment as the app.
+Run `just check` for Rust formatting and linting. Run `just test nedo` or `just test xpbd` for the selected solver. Run `just test switch` to verify a two-way live handoff. The smoke tests use the same Python environment as the app.
 
 The test verifies initial ground placement, a fixed vortex center, debris lift, branch snags, pause, replay after reset, and containment under a sustained gust.
 

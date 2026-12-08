@@ -24,6 +24,7 @@ pub enum Action {
     Calm,
     Strong,
     Camera,
+    SwitchBackend,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -49,6 +50,7 @@ pub enum Readout {
     Underwear,
     Clock,
     Engine,
+    BackendSwitch,
 }
 
 fn text(font: &Handle<Font>, value: &str, size: f32, color: Color) -> impl Bundle {
@@ -133,6 +135,10 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 parent.spawn((
                     text(&font, "Loading physics…", 14.0, ACCENT),
                     Readout::Phase,
+                    Node {
+                        max_width: px(360),
+                        ..default()
+                    },
                 ));
                 parent
                     .spawn(Node {
@@ -252,7 +258,8 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             parent
                 .spawn(card(Node {
                     column_gap: px(12),
-                    padding: UiRect::all(px(11)),
+                    padding: UiRect::all(px(9)),
+                    align_items: AlignItems::Center,
                     border: UiRect::all(px(1)),
                     border_radius: BorderRadius::all(px(10)),
                     ..default()
@@ -260,6 +267,13 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 .with_children(|parent| {
                     parent.spawn((text(&font, "0.0 s", 14.0, INK), Readout::Clock));
                     parent.spawn((text(&font, "Cloth solver", 14.0, MUTED), Readout::Engine));
+                    parent.spawn(button(
+                        &font,
+                        Action::SwitchBackend,
+                        "Switch solver  B",
+                        false,
+                        Some(Readout::BackendSwitch),
+                    ));
                 });
         });
 }
@@ -267,30 +281,42 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 fn click(
     event: On<Activate>,
     actions: Query<&Action>,
+    link: Res<Link>,
     mut scene: ResMut<SceneState>,
     mut orbit: ResMut<Orbit>,
 ) {
     if let Ok(&action) = actions.get(event.entity) {
-        apply(action, &mut scene, &mut orbit);
+        apply(action, &mut scene, &mut orbit, &link);
     }
 }
 
-fn apply(action: Action, scene: &mut SceneState, orbit: &mut Orbit) {
+fn apply(action: Action, scene: &mut SceneState, orbit: &mut Orbit, link: &Link) {
     match action {
         Action::Toggle if scene.ready => scene.running = !scene.running,
         Action::Reset => {
             scene.running = scene.ready;
             scene.reset = true;
+            scene.switch_error = None;
         }
         Action::Calm => scene.intensity = (scene.intensity - 0.1).max(0.5),
         Action::Strong => scene.intensity = (scene.intensity + 0.1).min(1.5),
         Action::Camera => orbit.toggle_view(),
-        Action::Toggle => {}
+        Action::SwitchBackend if scene.ready && scene.switching.is_none() => {
+            let mut shared = link.0.lock().unwrap();
+            if shared.error.is_none() {
+                let next = scene.backend.other();
+                shared.input.backend = Some(next);
+                scene.switching = Some(next);
+                scene.switch_error = None;
+            }
+        }
+        Action::Toggle | Action::SwitchBackend => {}
     }
 }
 
 pub fn input(
     keys: Res<ButtonInput<KeyCode>>,
+    link: Res<Link>,
     mut buttons: Query<(&Hovered, Has<Pressed>, &Action, &mut BackgroundColor)>,
     mut scene: ResMut<SceneState>,
     mut orbit: ResMut<Orbit>,
@@ -301,9 +327,10 @@ pub fn input(
         (KeyCode::KeyQ, Action::Calm),
         (KeyCode::KeyE, Action::Strong),
         (KeyCode::KeyC, Action::Camera),
+        (KeyCode::KeyB, Action::SwitchBackend),
     ] {
         if keys.just_pressed(key) {
-            apply(action, &mut scene, &mut orbit);
+            apply(action, &mut scene, &mut orbit, &link);
         }
     }
 
@@ -344,6 +371,12 @@ pub fn refresh(scene: Res<SceneState>, link: Res<Link>, mut labels: Query<(&Read
             Readout::Phase => match &error {
                 Some(error) => error.clone(),
                 None if !scene.ready => "Loading physics…".into(),
+                None if let Some(target) = scene.switching => {
+                    format!("Switching to {}…", target.label())
+                }
+                None if let Some(error) = &scene.switch_error => {
+                    format!("Solver switch failed · {error}")
+                }
                 None if !scene.running => "Paused".into(),
                 None if scene.elapsed < 2.0 => "Storm forming".into(),
                 None => "Storm active".into(),
@@ -370,10 +403,19 @@ pub fn refresh(scene: Res<SceneState>, link: Res<Link>, mut labels: Query<(&Read
             Readout::Coats => group("Raincoat", "Raincoat"),
             Readout::Clock => format!("{:.1} s", scene.elapsed),
             Readout::Engine if scene.ms >= 0.05 => {
-                format!("{} · {:.1} ms", scene.backend, scene.ms)
+                format!("{} · {:.1} ms", scene.backend.label(), scene.ms)
             }
-            Readout::Engine if scene.ready => format!("{} · {}", scene.backend, scene.device),
+            Readout::Engine if scene.ready => format!(
+                "{} · {}",
+                scene.backend.label(),
+                if scene.cuda { "CUDA" } else { "CPU" }
+            ),
             Readout::Engine => "Cloth solver".into(),
+            Readout::BackendSwitch if scene.switching.is_some() => "Switching…".into(),
+            Readout::BackendSwitch if scene.ready => {
+                format!("Use {}  B", scene.backend.other().label())
+            }
+            Readout::BackendSwitch => "Switch solver  B".into(),
         };
         if text.0 != value {
             text.0 = value;

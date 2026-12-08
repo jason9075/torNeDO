@@ -162,6 +162,12 @@ class NedoBackend:
             self._invalidate_contacts()
         self.solver.external_accel.zero_()
 
+    def restore_motion(self, positions, velocity):
+        # Rebuild the learned history and contacts for the incoming pose.
+        self.state = State(positions.to(self.device, copy=True), velocity.to(self.device, copy=True))
+        self._invalidate_contacts()
+        self.solver.external_accel.zero_()
+
     def _invalidate_contacts(self):
         self.state.collision_snapshot = None
         graph = self.solver.iteration_graph

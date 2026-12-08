@@ -1,10 +1,13 @@
 """Spatial vortex, cloth aerodynamics, and contact-triggered branch snags."""
+import gc
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 import warp as wp
 
 from debris import CLOTH_TYPES, PLACEMENTS, ground_vertices
-from physics import FRAME_DT, create_backend, warp_stream
+from physics import FRAME_DT, ClothBackend, create_backend, warp_stream
 from tree import TREE_SCALE, collision_meshes
 
 STORM_CENTER = np.zeros(3, dtype=np.float32)
@@ -49,6 +52,14 @@ def air_velocity(points, t, center, strength):
     ), dim=1)
 
 
+@dataclass(frozen=True)
+class DeviceGeometry:
+    faces: torch.Tensor
+    coupling: torch.Tensor
+    branches: wp.Mesh
+    distances: torch.Tensor
+
+
 class Tornado:
     def __init__(self, backend="nedo", iterations=4):
         self.backend_name = backend
@@ -65,23 +76,64 @@ class Tornado:
             coupling.extend([cloth.wind_coupling] * len(cloth.faces))
             offset += len(vertices)
 
-        tree, branches = collision_meshes()
-        positions = np.ascontiguousarray(np.concatenate(parts), dtype=np.float32)
-        faces = np.ascontiguousarray(np.concatenate(faces), dtype=np.int64)
-        self.backend = create_backend(backend, positions, faces, tree, iterations)
-        self.device = self.backend.positions.device
-        self.faces = torch.as_tensor(faces, device=self.device)
-        self.coupling = self.tensor(coupling)[:, None]
-        self.branch_points = self.tensor(branches.vertices)
-        self.branch_indices = torch.as_tensor(np.asarray(branches.faces).ravel().copy(),
-                                              dtype=torch.int32, device=self.device)
-        self.branch_mesh = wp.Mesh(wp.from_torch(self.branch_points, dtype=wp.vec3),
-                                   wp.from_torch(self.branch_indices, dtype=wp.int32))
-        self.distances = torch.empty(len(positions), device=self.device)
+        self.tree, self.branches = collision_meshes()
+        self.rest_positions = np.ascontiguousarray(np.concatenate(parts), dtype=np.float32)
+        self.triangles = np.ascontiguousarray(np.concatenate(faces), dtype=np.int64)
+        self.face_coupling = np.array(coupling, dtype=np.float32)[:, None]
+        self.iterations = iterations
+        self.backend = self._create_backend(backend)
+        self.geometry = self._geometry_on(self.device)
         self.reset()
 
-    def tensor(self, data):
-        return torch.as_tensor(np.array(data, dtype=np.float32, order="C", copy=True), device=self.device)
+    @property
+    def device(self):
+        return self.backend.positions.device
+
+    def _create_backend(self, name):
+        return create_backend(name, self.rest_positions, self.triangles, self.tree, self.iterations)
+
+    def _geometry_on(self, device):
+        wp_device = wp.get_device(str(device))
+        branch_points = wp.array(np.array(self.branches.vertices, dtype=np.float32),
+                                 dtype=wp.vec3, device=wp_device)
+        branch_indices = wp.array(np.array(self.branches.faces, dtype=np.int32).ravel(),
+                                  dtype=wp.int32, device=wp_device)
+        return DeviceGeometry(
+            torch.as_tensor(self.triangles, device=device),
+            torch.as_tensor(self.face_coupling, device=device),
+            wp.Mesh(branch_points, branch_indices),
+            torch.empty(len(self.rest_positions), device=device),
+        )
+
+    @torch.no_grad()
+    def switch_backend(self, name, intensity):
+        if name == self.backend_name:
+            return
+
+        candidate = self._create_backend(name)
+        device = candidate.positions.device
+        geometry = self.geometry if device == self.device else self._geometry_on(device)
+        anchors = {item: (vertex, point.to(device)) for item, (vertex, point) in self.anchors.items()}
+        positions, velocity = self.backend.positions, self.backend.velocity
+        candidate.restore_motion(positions, velocity)
+        candidate.set_pins(dict(anchors.values()))
+
+        # Probe the incoming pose before publishing it. This also warms the
+        # solver without advancing the scene or discarding the running backend
+        # if the replacement cannot step this pose.
+        t = self.frames * FRAME_DT
+        center, strength = storm_at(t)
+        candidate.step(self._wind_acceleration(candidate, geometry, t, center, strength * intensity))
+        if not bool(torch.isfinite(candidate.positions).all() & torch.isfinite(candidate.velocity).all()):
+            raise FloatingPointError(f"{name} could not advance the current cloth pose")
+        candidate.restore_motion(positions, velocity)
+
+        self.backend = candidate
+        self.geometry = geometry
+        self.anchors = anchors
+        self.backend_name = name
+        # Captured solver graphs can keep the outgoing solver alive in cycles.
+        gc.collect()
 
     def reset(self):
         self.backend.reset()
@@ -89,35 +141,37 @@ class Tornado:
         self.status = np.ones(len(self.objects), dtype=np.uint8)
         self.anchors = {}
 
-    def _wind_acceleration(self, t, center, strength):
-        x = self.backend.positions[self.faces]
-        v = self.backend.velocity[self.faces].mean(dim=1)
+    def _wind_acceleration(self, backend: ClothBackend, geometry, t, center, strength):
+        faces = geometry.faces
+        x = backend.positions[faces]
+        v = backend.velocity[faces].mean(dim=1)
         normal = torch.linalg.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0])
         area2 = normal.norm(dim=1, keepdim=True).clamp_min(1e-10)
         normal = normal / area2
-        relative = air_velocity(x.mean(dim=1), t, center, strength) * self.coupling - v
+        relative = air_velocity(x.mean(dim=1), t, center, strength) * geometry.coupling - v
         un = (relative * normal).sum(dim=1, keepdim=True)
         tangent = relative - un * normal
         force = 0.3 * area2 * (1.2 * un.abs() * un * normal
                                 + 0.065 * tangent.norm(dim=1, keepdim=True) * tangent)
-        accel = torch.zeros_like(self.backend.positions)
-        accel.index_add_(0, self.faces.reshape(-1), (force / 3).repeat_interleave(3, dim=0))
-        accel.div_(self.backend.mass)
+        accel = torch.zeros_like(backend.positions)
+        accel.index_add_(0, faces.reshape(-1), (force / 3).repeat_interleave(3, dim=0))
+        accel.div_(backend.mass)
         accel.mul_(85 / accel.norm(dim=1, keepdim=True).clamp_min(85))
         return accel
 
     def _catch(self):
         if not np.any(self.status == 1):
             return
+        geometry = self.geometry
         with wp.ScopedStream(warp_stream(self.device), sync_enter=False, sync_exit=False):
             wp.launch(_branch_contact, len(self.backend.positions),
-                      [self.branch_mesh.id, wp.from_torch(self.backend.positions, dtype=wp.vec3),
-                       wp.from_torch(self.distances), CATCH_DISTANCE], device=self.branch_mesh.device)
+                      [geometry.branches.id, wp.from_torch(self.backend.positions, dtype=wp.vec3),
+                       wp.from_torch(geometry.distances), CATCH_DISTANCE], device=geometry.branches.device)
         closest = torch.stack([
-            torch.min(self.distances[span], dim=0).indices for span, _, _ in self.objects
+            torch.min(geometry.distances[span], dim=0).indices for span, _, _ in self.objects
         ]).cpu().tolist()
         vertex_ids = [obj[0].start + local for obj, local in zip(self.objects, closest)]
-        distances = self.distances[vertex_ids].cpu().tolist()
+        distances = geometry.distances[vertex_ids].cpu().tolist()
         changed = False
         for index, (vertex, distance) in enumerate(zip(vertex_ids, distances)):
             if self.status[index] == 1 and distance < CATCH_DISTANCE:
@@ -136,7 +190,7 @@ class Tornado:
         strength *= intensity
         if not enabled:
             return t, center, strength
-        self.backend.step(self._wind_acceleration(t, center, strength))
+        self.backend.step(self._wind_acceleration(self.backend, self.geometry, t, center, strength))
         if not bool(torch.isfinite(self.backend.positions).all()):
             self.reset()
             raise FloatingPointError(f"{self.backend_name} produced non-finite cloth positions")
@@ -146,7 +200,7 @@ class Tornado:
     @torch.no_grad()
     def warm_up(self):
         center, strength = storm_at(FRAME_DT)
-        self.backend.step(self._wind_acceleration(FRAME_DT, center, strength))
+        self.backend.step(self._wind_acceleration(self.backend, self.geometry, FRAME_DT, center, strength))
         self.reset()
 
     def positions(self):

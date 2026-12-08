@@ -14,6 +14,48 @@ use std::{
 use bevy::prelude::*;
 use serde::Deserialize;
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    #[default]
+    Nedo,
+    Xpbd,
+}
+
+impl Backend {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nedo => "NeDO",
+            Self::Xpbd => "XPBD",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Nedo => Self::Xpbd,
+            Self::Xpbd => Self::Nedo,
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Nedo => 1,
+            Self::Xpbd => 2,
+        }
+    }
+
+    fn decode(code: u8) -> io::Result<Self> {
+        match code {
+            1 => Ok(Self::Nedo),
+            2 => Ok(Self::Xpbd),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unknown cloth backend",
+            )),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct ObjectMesh {
     pub name: String,
@@ -25,7 +67,7 @@ pub struct ObjectMesh {
 #[derive(Deserialize)]
 pub struct Topology {
     pub tree_scale: f32,
-    pub backend: String,
+    pub backend: Backend,
     pub device: String,
     pub objects: Vec<ObjectMesh>,
 }
@@ -35,6 +77,8 @@ pub struct Frame {
     pub center: Vec3,
     pub strength: f32,
     pub ms: f32,
+    pub backend: Backend,
+    pub cuda: bool,
     pub status: Vec<u8>,
     pub positions: Vec<[f32; 3]>,
 }
@@ -44,12 +88,14 @@ pub struct Input {
     pub enabled: bool,
     pub intensity: f32,
     pub reset: bool,
+    pub backend: Option<Backend>,
 }
 
 #[derive(Default)]
 pub struct Shared {
     pub topology: Option<Topology>,
     pub latest: Option<Frame>,
+    pub switch_result: Option<Result<(), String>>,
     pub input: Input,
     pub error: Option<String>,
 }
@@ -139,7 +185,8 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
     let vertices: usize = topology.objects.iter().map(|mesh| mesh.vertices).sum();
     shared.lock().unwrap().topology = Some(topology);
 
-    let mut bytes = vec![0; 20 + count + vertices * 12];
+    const HEADER: usize = 24;
+    let mut bytes = vec![0; HEADER + count + vertices * 12];
     let period = Duration::from_secs_f64(1.0 / 60.0);
     loop {
         let start = Instant::now();
@@ -147,10 +194,19 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
             let mut shared = shared.lock().unwrap();
             let copy = shared.input;
             shared.input.reset = false;
+            shared.input.backend = None;
             copy
         };
-        let mut request = [u8::from(input.enabled), u8::from(input.reset), 0, 0, 0, 0];
-        request[2..].copy_from_slice(&input.intensity.to_le_bytes());
+        let mut request = [
+            u8::from(input.enabled),
+            u8::from(input.reset),
+            input.backend.map_or(0, Backend::code),
+            0,
+            0,
+            0,
+            0,
+        ];
+        request[3..].copy_from_slice(&input.intensity.to_le_bytes());
         stream.write_all(&request)?;
         stream.read_exact(&mut bytes)?;
 
@@ -160,13 +216,30 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
             center: Vec3::new(f32_at(4), 0.0, f32_at(8)),
             strength: f32_at(12),
             ms: f32_at(16),
-            status: bytes[20..20 + count].to_vec(),
-            positions: (20 + count..bytes.len())
+            backend: Backend::decode(bytes[20])?,
+            cuda: bytes[21] != 0,
+            status: bytes[HEADER..HEADER + count].to_vec(),
+            positions: (HEADER + count..bytes.len())
                 .step_by(12)
                 .map(|i| [f32_at(i), f32_at(i + 4), f32_at(i + 8)])
                 .collect(),
         };
-        shared.lock().unwrap().latest = Some(frame);
+        let error_length = u16::from_le_bytes([bytes[22], bytes[23]]) as usize;
+        let mut error = vec![0; error_length];
+        stream.read_exact(&mut error)?;
+        {
+            let mut shared = shared.lock().unwrap();
+            if let Some(requested) = input.backend {
+                shared.switch_result = Some(if !error.is_empty() {
+                    Err(String::from_utf8_lossy(&error).into_owned())
+                } else if frame.backend != requested {
+                    Err("The server kept the current solver.".into())
+                } else {
+                    Ok(())
+                });
+            }
+            shared.latest = Some(frame);
+        }
         thread::sleep(period.saturating_sub(start.elapsed()));
     }
 }

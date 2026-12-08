@@ -12,7 +12,7 @@ use bevy::{
     prelude::*,
 };
 
-use link::Link;
+use link::{Backend, Link};
 
 const SKY: Color = Color::srgb(0.26, 0.34, 0.36);
 
@@ -67,8 +67,10 @@ struct SceneState {
     center: Vec3,
     strength: f32,
     ms: f32,
-    backend: String,
-    device: String,
+    backend: Backend,
+    cuda: bool,
+    switching: Option<Backend>,
+    switch_error: Option<String>,
     debris: Vec<(String, u8)>,
 }
 
@@ -83,8 +85,10 @@ impl Default for SceneState {
             center: Vec3::ZERO,
             strength: 0.0,
             ms: 0.0,
-            backend: String::new(),
-            device: String::new(),
+            backend: Backend::default(),
+            cuda: false,
+            switching: None,
+            switch_error: None,
             debris: vec![],
         }
     }
@@ -260,12 +264,8 @@ fn load_topology(
         scene.debris.push((object.name, 0));
         start += object.vertices;
     }
-    scene.backend = match topology.backend.as_str() {
-        "nedo" => "NeDO".into(),
-        "xpbd" => "XPBD".into(),
-        _ => topology.backend,
-    };
-    scene.device = topology.device.to_ascii_uppercase();
+    scene.backend = topology.backend;
+    scene.cuda = topology.device == "cuda";
     scene.ready = true;
     scene.running = true;
 }
@@ -280,6 +280,10 @@ fn apply_frame(
     shared.input.enabled = scene.running;
     shared.input.intensity = scene.intensity;
     shared.input.reset |= std::mem::take(&mut scene.reset);
+    if let Some(result) = shared.switch_result.take() {
+        scene.switching = None;
+        scene.switch_error = result.err();
+    }
     let Some(frame) = shared.latest.take() else {
         return;
     };
@@ -287,11 +291,13 @@ fn apply_frame(
     scene.elapsed = frame.time;
     scene.center = frame.center;
     scene.strength = frame.strength;
-    scene.ms = if frame.time == 0.0 {
-        0.0
-    } else {
-        frame.ms * 0.08 + scene.ms * 0.92
-    };
+    if frame.backend != scene.backend || frame.time == 0.0 {
+        scene.ms = 0.0;
+    } else if frame.ms > 0.0 {
+        scene.ms = frame.ms * 0.08 + scene.ms * 0.92;
+    }
+    scene.backend = frame.backend;
+    scene.cuda = frame.cuda;
     for (item, handle, mut visibility) in &mut cloth {
         let status = frame.status[item.object];
         scene.debris[item.object].1 = status;

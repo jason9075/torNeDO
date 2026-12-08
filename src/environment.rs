@@ -126,9 +126,23 @@ pub fn bark(
     }
 }
 
+fn elevation(point: Vec2) -> f32 {
+    // The entire 14 m square physics arena fits inside this level clearing.
+    let edge = ((point.length() - 10.0) / 7.0).clamp(0.0, 1.0);
+    let blend = edge * edge * (3.0 - 2.0 * edge);
+    let rise = |center: Vec2, spread: Vec2| (-((point - center) / spread).length_squared()).exp();
+    blend
+        * (2.1 * rise(Vec2::new(-13.0, -14.0), Vec2::new(9.0, 13.0))
+            + 1.65 * rise(Vec2::new(16.5, -9.0), Vec2::new(10.0, 8.0))
+            + 1.2 * rise(Vec2::new(8.0, 22.0), Vec2::new(15.0, 8.0))
+            - 0.65 * rise(Vec2::new(-2.0, -17.0), Vec2::new(7.0, 9.0))
+            + 0.28 * (point.x * 0.19 + point.y * 0.23).sin() * (point.y * 0.15).cos())
+}
+
 fn ground(first_ring: usize, last_ring: usize) -> Mesh {
     const SEGMENTS: usize = 128;
     let mut positions = Vec::new();
+    let mut normals = Vec::new();
     let mut uv = Vec::new();
     let mut colors = Vec::new();
     let mut indices = Vec::new();
@@ -142,8 +156,19 @@ fn ground(first_ring: usize, last_ring: usize) -> Mesh {
                 + 0.06 * (x_m * 0.93 - z_m * 0.39).sin();
             let fade = ((radius - 18.0) / 42.0).clamp(0.0, 1.0);
             let alpha = 1.0 - fade * fade * (3.0 - 2.0 * fade);
-            colors.push([0.93 + pattern, 0.91 + pattern, 0.84 + pattern, alpha]);
-            positions.push([x_m, 0.0, z_m]);
+            let point = Vec2::new(x_m, z_m);
+            let height = elevation(point);
+            let dry = 0.08 * height.clamp(-0.5, 1.0);
+            colors.push([
+                0.93 + pattern + dry,
+                0.91 + pattern,
+                0.84 + pattern - dry,
+                alpha,
+            ]);
+            positions.push([x_m, height, z_m]);
+            let dx = elevation(point + Vec2::X * 0.2) - elevation(point - Vec2::X * 0.2);
+            let dz = elevation(point + Vec2::Y * 0.2) - elevation(point - Vec2::Y * 0.2);
+            normals.push(Vec3::new(-dx, 0.4, -dz).normalize().to_array());
             uv.push([x_m * 0.48, z_m * 0.48]);
             if ring < last_ring {
                 let base = (ring - first_ring) * SEGMENTS;
@@ -159,7 +184,7 @@ fn ground(first_ring: usize, last_ring: usize) -> Mesh {
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; colors.len()])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_indices(Indices::U32(indices));

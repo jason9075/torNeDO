@@ -11,7 +11,7 @@ check:
     cargo fmt --check
     cargo clippy --release --locked -- -D warnings
 
-# Run the selected cloth backend through the scene smoke test.
+# Run the selected backend smoke test, or use switch for a two-way live handoff.
 test backend="nedo":
     #!/usr/bin/env bash
     set -euo pipefail

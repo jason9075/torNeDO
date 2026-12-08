@@ -2,7 +2,7 @@
 
 Adapters own the mutable positions, velocities, and pin constraints. The scene
 reads these tensors without modifying them and submits one acceleration field
-per 60 Hz tick. Pins use world-space targets and persist until reset.
+per 60 Hz tick. Motion can be restored independently of the world-space pin targets.
 """
 from dataclasses import dataclass
 from typing import Protocol
@@ -17,6 +17,7 @@ class ClothBackend(Protocol):
     mass: torch.Tensor
 
     def step(self, acceleration: torch.Tensor) -> None: ...
+    def restore_motion(self, positions: torch.Tensor, velocity: torch.Tensor) -> None: ...
     def set_pins(self, anchors: dict[int, torch.Tensor]) -> None: ...
     def reset(self) -> None: ...
 

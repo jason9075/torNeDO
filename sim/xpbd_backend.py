@@ -192,6 +192,10 @@ class XpbdBackend:
         self.velocity.zero_()
         self.set_pins({})
 
+    def restore_motion(self, positions, velocity):
+        self.positions.copy_(positions)
+        self.velocity.copy_(velocity)
+
     def set_pins(self, anchors):
         if self.previous_pins:
             self.inverse_mass[self.previous_pins] = 1.0 / self.mass[self.previous_pins, 0]

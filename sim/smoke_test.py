@@ -3,7 +3,7 @@ import argparse
 
 import numpy as np
 
-from physics import ARENA, BACKENDS, create_backend
+from physics import ARENA, BACKENDS, FRAME_DT, create_backend
 from tornado import Tornado
 from tree import collision_meshes
 
@@ -50,10 +50,49 @@ def check_wall_contacts(backend):
     assert np.all(outward > np.array([ARENA.half_width] * 4 + [ARENA.ceiling]) - 0.15)
 
 
+def check_live_switch():
+    sim = Tornado("xpbd")
+    sim.warm_up()
+    for _ in range(180):
+        sim.step(True, 0.9)
+    assert sim.anchors, "The handoff fixture must have a snagged item"
+    for target in ("nedo", "xpbd"):
+        positions = sim.positions().copy()
+        velocity = sim.backend.velocity.cpu().numpy().copy()
+        frames = sim.frames
+        status = sim.status.copy()
+        pins = {item: (vertex, point.cpu().numpy().copy()) for item, (vertex, point) in sim.anchors.items()}
+        assert np.any(velocity), "The handoff fixture must include moving cloth"
+
+        sim.switch_backend(target, 0.9)
+        assert sim.backend_name == target
+        assert sim.frames == frames
+        np.testing.assert_array_equal(sim.positions(), positions)
+        np.testing.assert_array_equal(sim.backend.velocity.cpu().numpy(), velocity)
+        np.testing.assert_array_equal(sim.status, status)
+        assert sim.anchors.keys() == pins.keys()
+        for item, (vertex, point) in sim.anchors.items():
+            assert vertex == pins[item][0]
+            np.testing.assert_array_equal(point.cpu().numpy(), pins[item][1])
+
+        t, _, _ = sim.step(False, 0.9)
+        assert t == frames * FRAME_DT
+        np.testing.assert_array_equal(sim.positions(), positions)
+        sim.step(True, 0.9)
+        assert sim.frames == frames + 1
+        check_arena(sim.positions())
+        for vertex, target_position in sim.anchors.values():
+            np.testing.assert_array_equal(sim.positions()[vertex], target_position.cpu().numpy())
+    print("Passed: two-way live solver switch preserved motion, pins, and the storm clock.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", choices=BACKENDS, default="nedo")
+    parser.add_argument("--backend", choices=(*BACKENDS, "switch"), default="nedo")
     args = parser.parse_args()
+    if args.backend == "switch":
+        check_live_switch()
+        return
     sim = Tornado(args.backend)
     sim.warm_up()
     grounded = sim.positions().copy()
