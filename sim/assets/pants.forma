@@ -1,0 +1,4 @@
+def oval(cx,rx,ry) = [(cx+rx*cos(i*pi/12),ry*sin(i*pi/12)) for i in range(24)]
+left = loft([(0,oval(-0.18,0.082,0.073)),(0.42,oval(-0.15,0.099,0.088)),(0.70,oval(-0.115,0.121,0.115)),(0.76,oval(-0.106,0.12,0.117))])
+hip = loft([(0.71,oval(0,0.21,0.099)),(0.81,oval(0,0.233,0.13)),(1.01,oval(0,0.203,0.107))])
+pants = hip | add(left) | add(mirror(left,x)) | remesh(voxel_size=0.026)

@@ -1,0 +1,59 @@
+# torNeDO
+
+A tornado simulator built with Bevy 0.20.1 and selectable NeDO and XPBD cloth solvers. A stationary vortex forms at the center of a dead tree and lifts three red-and-white plastic bags, a yellow raincoat, blue pants, a white tank top, heart-print underwear, two striped socks, a towel, a leather belt, a necktie, a hat, a scarf, a skirt, an umbrella, a bedsheet, and a teddy bear from the ground. The debris can catch on branches and keep fluttering after it snags.
+
+## Run
+
+On Linux, use the Python environment from the existing `nedo-physics` project. The included scene assets load locally.
+
+From the project root, run `just` to list available commands.
+
+```sh
+just run       # NeDO
+just run xpbd  # XPBD
+```
+
+The solver is selected at launch and displayed in the lower-right readout. With Cargo, set `TORNEDO_BACKEND=xpbd` before `cargo run --release --locked` to select XPBD.
+
+By default the app looks for NeDO at `torNeDO/nedo` first, then at the sibling `nedo-physics/nedo`. Set `NEDO_ROOT` to the absolute path of another compatible checkout. Set `NEDO_PYTHON` to override the default interpreter at `$NEDO_ROOT/.venv/bin/python`. NeDO requires CUDA and its `2026-12-05.pt` checkpoint. XPBD uses CUDA when available and can also run on the CPU. An independent XPBD Python environment needs NumPy, SciPy, PyTorch, trimesh, and Warp.
+
+| Control | Action |
+| --- | --- |
+| Space or Pause / Resume storm | Pause or resume the storm and cloth together |
+| Q / E or - / + | Adjust vortex strength from 50% to 150% |
+| C or Switch view | Switch between the wide view and a close view of the branches |
+| Right drag / scroll | Orbit the camera / zoom |
+| R or Reset | Return the debris to the ground, clear snags, and restart the storm |
+
+The debris is already on the ground when the scene loads. The tornado starts automatically and reaches the selected wind strength after two simulated seconds. The vortex stays centered on the trunk throughout the simulation. At 100% wind, a bag and the raincoat can catch during the first few simulated seconds.
+
+## Simulation
+
+- `sim/tornado.py` converts tangential circulation, inward flow, updraft, and gusts into per-vertex acceleration. The solver interface in `sim/physics.py` exposes positions, velocities, masses, stepping, reset, and pin targets. The scene and socket protocol are shared by both solver adapters.
+- NeDO uses the learned solver from the reference project. XPBD uses compliant stretch and bend constraints, ground and tree contact, and approximate particle contact between separate cloth meshes.
+- The invisible arena spans 14 × 14 m with a ceiling at 7.7 m. Both solvers apply ground, side-wall, and ceiling contact. The visible terrain continues beyond the arena.
+- `sim/tree.py` derives collision geometry from the same GLB that Bevy displays. It welds the vertices and caps the opening at the base for collision queries. A subset of the upper surface is eligible for snags.
+- When a cloth vertex passes within 5.5 cm of an eligible wooden branch, the simulation holds that vertex in place using a solver pin. The rest of the mesh continues to deform under wind, gravity, and contact. Snags stay in place until reset. This is a contact-based approximation of entanglement.
+- The Python server sends one set of positions per simulation tick through a Unix socket. Bevy updates the cloth meshes and visualizes the vortex with dust particles driven by the server's storm position and elapsed time.
+
+To add a debris type, register a loader in `sim/debris.py` that returns triangle mesh vertices, faces, per-vertex colors, and a wind coupling factor. Add entries in `PLACEMENTS` with ground-plane coordinates and an orientation. The placement code aligns each mesh's lowest vertex with the ground contact margin. The socket protocol and renderer consume the resulting topology without requiring Rust mesh code for each debris type.
+
+## Verification
+
+Run `just check` for Rust formatting and linting. Run `just test nedo` or `just test xpbd` for the selected solver. The smoke test uses the same Python environment as the app.
+
+The test verifies initial ground placement, a fixed vortex center, debris lift, branch snags, pause, replay after reset, and containment under a sustained gust.
+
+## Asset credits
+
+- **Fouriesburg Mountain Cloudy** by Dimitrios Savva and Jarod Guest. It was converted to a floating-point cubemap for the background and environment lighting. [Poly Haven asset](https://polyhaven.com/a/fouriesburg_mountain_cloudy) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+- **Forest Ground 01** and **Tree Bark 03** by Rob Tuytel. Their color, normal, and packed surface maps were converted to mipmapped KTX2 textures. [Forest Ground 01](https://polyhaven.com/a/forrest_ground_01) · [Tree Bark 03](https://polyhaven.com/a/tree_bark_03) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+- **Dead Tree** by Quaternius, [asset page](https://poly.pizza/m/16MPvqwlmE), [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The original GLB is included at `assets/models/dead_tree.glb`. Collision geometry is derived at runtime.
+- **T-shirt plastic bag** and **hooded raincoat** from the local `nedo-physics` reference project. This project reuses its procedural bag geometry and baked raincoat mesh, with per-vertex colors for this scene.
+- **Heart-print underwear** is a Forma briefs model with an open waist, two leg openings, and a repeating red heart print baked into the fabric’s vertex colors.
+- **Teddy bear** is a closed Forma plush shell with rounded ears, a pale muzzle, and contrasting paw pads.
+- **Towel, leather belt, necktie, bucket hat, scarf, skirt, umbrella, and bedsheet** are Forma models with baked vertex colors.
+- **White tank top** is a Forma model baked with an open hem, scoop neckline, and two armholes.
+- **Pants and socks** are original Forma models. Their baked cloth meshes have open cuffs and an open waistband on the pants. Each sock moves independently.
+- **NeDO** by its upstream authors, [project repository](https://github.com/zhojyu/nedo). The reference checkout used for verification is `df8f8945dabcc45cb35e5b664cddb71f00b40c61`.
+- **Noto Sans** by Google, [SIL Open Font License 1.1](assets/fonts/OFL.txt).

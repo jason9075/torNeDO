@@ -1,0 +1,2 @@
+def row(i) = [(0.06*i,0.085*sin(i*0.15)+0.039*j,0.015*sin(i*0.24+j*0.55)) for j in range(5)]
+scarf = sheet([row(i) for i in range(27)],t=0.003)

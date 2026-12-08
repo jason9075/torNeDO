@@ -1,0 +1,2 @@
+def ring(r) = [(r*(1+0.035*cos(i*pi/2))*cos(i*pi/8),r*(1+0.035*cos(i*pi/2))*sin(i*pi/8)) for i in range(16)]
+umbrella = loft([(0,ring(0.49)),(0.070,ring(0.39)),(0.122,ring(0.28)),(0.159,ring(0.17)),(0.179,ring(0.075)),(0.185,ring(0.012))])

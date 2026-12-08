@@ -1,0 +1,3 @@
+def width(i) = 0.020+0.006*(1+(4.5-i)/abs(4.5-i))
+def row(i) = [(0.015*i,0.075*sin(0.085*i)+(j-2)*width(i)/2,0.006*cos(0.11*i)) for j in range(5)]
+belt = sheet([row(i) for i in range(65)],t=0.003)

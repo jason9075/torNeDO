@@ -1,0 +1,2 @@
+def row(i) = [(0.126*i,0.121*j,0.035*sin(0.6*j+0.2*i)+0.015*cos(0.6*i)) for j in range(12)]
+bedsheet = sheet([row(i) for i in range(17)],t=0.003)

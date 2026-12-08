@@ -1,0 +1,2 @@
+def row(i) = [(0.045*i,0.045*j,0.014*sin(0.66*j+0.13*i)) for j in range(13)]
+towel = sheet([row(i) for i in range(25)],t=0.003)

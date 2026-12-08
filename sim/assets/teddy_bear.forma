@@ -1,0 +1,8 @@
+def plush(rx,ry,rz,x,y,z) = sphere(1) | scale(rx,ry,rz) | move(x,y,z)
+belly = plush(0.118,0.096,0.14,0,0,0.18)
+head = plush(0.123,0.092,0.109,0,0,0.366)
+ear = plush(0.049,0.033,0.051,0.10,0,0.45)
+muzzle = plush(0.066,0.047,0.043,0,-0.078,0.345)
+paw = plush(0.058,0.082,0.060,0.082,-0.047,0.064)
+arm = plush(0.051,0.052,0.095,0,0,0) | rot(0,-24,0) | move(0.127,0,0.206)
+bear = belly | add(head) | add(muzzle) | add(ear) | add(mirror(ear,x)) | add(paw) | add(mirror(paw,x)) | add(arm) | add(mirror(arm,x)) | remesh(voxel_size=0.022)

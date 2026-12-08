@@ -1,0 +1,2 @@
+def oval(rx,ry) = [(rx*cos(i*pi/16),ry*sin(i*pi/16)) for i in range(32)]
+briefs = loft([(0,oval(0.05,0.04)),(0.035,oval(0.092,0.075)),(0.105,oval(0.169,0.095)),(0.19,oval(0.211,0.105)),(0.265,oval(0.196,0.091))]) | remesh(voxel_size=0.016)

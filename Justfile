@@ -1,0 +1,27 @@
+# Show available commands.
+help:
+    @just --list
+
+# Launch with the selected cloth backend (nedo or xpbd).
+run backend=(env_var_or_default("TORNEDO_BACKEND", "nedo")):
+    TORNEDO_BACKEND={{quote(backend)}} cargo run --release --locked
+
+# Check Rust formatting and lint the release build.
+check:
+    cargo fmt --check
+    cargo clippy --release --locked -- -D warnings
+
+# Run the selected cloth backend through the scene smoke test.
+test backend="nedo":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    nedo_root="${NEDO_ROOT:-}"
+    if [[ -z "$nedo_root" ]]; then
+        if [[ -d nedo ]]; then
+            nedo_root=nedo
+        else
+            nedo_root=../nedo-physics/nedo
+        fi
+    fi
+    nedo_root="$(realpath -m -- "$nedo_root")"
+    "${NEDO_PYTHON:-$nedo_root/.venv/bin/python}" sim/smoke_test.py --backend {{quote(backend)}}

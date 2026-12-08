@@ -1,0 +1,2 @@
+def ring(k) = [((0.34-0.018*k+0.018*(1-k/9)*cos(i*pi/2))*cos(i*pi/16),(0.27-0.016*k+0.018*(1-k/9)*cos(i*pi/2))*sin(i*pi/16)) for i in range(32)]
+skirt = loft([(0.052*k,ring(k)) for k in range(10)])
