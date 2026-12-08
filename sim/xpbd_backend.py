@@ -11,13 +11,11 @@ from physics import CLOTH_DENSITY, CONTACT_MARGIN, FRAME_DT, SUBSTEPS, warp_stre
 @wp.kernel(enable_backward=False)
 def _predict(
     x: wp.array[wp.vec3], velocity: wp.array[wp.vec3], acceleration: wp.array[wp.vec3],
-    inverse_mass: wp.array[float], predicted: wp.array[wp.vec3], h: float,
+    predicted: wp.array[wp.vec3], h: float,
 ):
     i = wp.tid()
-    predicted[i] = x[i]
-    if inverse_mass[i] > 0.0:
-        wind_gravity = acceleration[i] + wp.vec3(0.0, -9.81, 0.0)
-        predicted[i] += h * (velocity[i] * 0.998 + h * wind_gravity)
+    wind_gravity = acceleration[i] + wp.vec3(0.0, -9.81, 0.0)
+    predicted[i] = x[i] + h * (velocity[i] * 0.998 + h * wind_gravity)
 
 
 @wp.kernel(enable_backward=False)
@@ -32,7 +30,7 @@ def _distances(
     d = x[a] - x[b]
     length = wp.length(d)
     wa, wb = inv_mass[a], inv_mass[b]
-    if length > 1.0e-7 and wa + wb > 0.0:
+    if length > 1.0e-7:
         change = (-length + rest[i] - alpha[i] * multipliers[i]) / (wa + wb + alpha[i])
         multipliers[i] += change
         correction = d * (change / length)
@@ -50,14 +48,10 @@ def _clamp_point(p: wp.vec3, low: wp.vec3, high: wp.vec3):
 @wp.kernel(enable_backward=False)
 def _project_body(
     x: wp.array[wp.vec3], previous: wp.array[wp.vec3], delta: wp.array[wp.vec3],
-    inverse_mass: wp.array[float], pins: wp.array[wp.vec3], tree: wp.uint64,
+    tree: wp.uint64,
     margin: float, half_width: float, ceiling: float,
 ):
     i = wp.tid()
-    if inverse_mass[i] == 0.0:
-        x[i] = pins[i]
-        return
-
     p = x[i] + delta[i]
     low = wp.vec3(-half_width + margin, margin, -half_width + margin)
     high = wp.vec3(half_width - margin, ceiling - margin, half_width - margin)
@@ -98,15 +92,14 @@ def _separate_objects(
     correction = wp.vec3(0.0)
     count = int(0)
     weight = inverse_mass[i]
-    if weight > 0.0:
-        for j in wp.hash_grid_query(grid, p, radius):
-            if owner[j] != owner[i]:
-                diff = p - x[j]
-                distance = wp.length(diff)
-                if 1.0e-7 < distance and distance < radius:
-                    share = weight / (weight + inverse_mass[j])
-                    correction += diff * ((radius - distance) * share / distance)
-                    count += 1
+    for j in wp.hash_grid_query(grid, p, radius):
+        if owner[j] != owner[i]:
+            diff = p - x[j]
+            distance = wp.length(diff)
+            if 1.0e-7 < distance and distance < radius:
+                share = weight / (weight + inverse_mass[j])
+                correction += diff * ((radius - distance) * share / distance)
+                count += 1
     delta[i] = correction / float(wp.max(count, 1))
 
 
@@ -162,12 +155,9 @@ class XpbdBackend:
 
         mass, edges, rest, alpha, inv_degree, owners = _cloth_constraints(positions, faces, self.h)
         self.mass = tensor(mass)[:, None]
-        self.inverse_mass = tensor(1.0 / mass)
         self.rest = tensor(positions)
         self.positions = self.rest.clone()
         self.velocity = torch.zeros_like(self.positions)
-        self.pins = torch.zeros_like(self.positions)
-        self.previous_pins = []
         self.predict_positions = wp.zeros(self.count, dtype=wp.vec3, device=self.warp_device)
         self.corrections = wp.zeros_like(self.predict_positions)
         self.edges = wp.array(edges, dtype=wp.vec2i, device=self.warp_device)
@@ -184,35 +174,24 @@ class XpbdBackend:
         )
         self.x_wp = wp.from_torch(self.positions, dtype=wp.vec3)
         self.v_wp = wp.from_torch(self.velocity, dtype=wp.vec3)
-        self.pins_wp = wp.from_torch(self.pins, dtype=wp.vec3)
-        self.inverse_mass_wp = wp.from_torch(self.inverse_mass)
+        self.inverse_mass_wp = wp.from_torch(tensor(1.0 / mass))
 
     def reset(self):
         self.positions.copy_(self.rest)
         self.velocity.zero_()
-        self.set_pins({})
 
     def restore_motion(self, positions, velocity):
         self.positions.copy_(positions)
         self.velocity.copy_(velocity)
 
-    def set_pins(self, anchors):
-        if self.previous_pins:
-            self.inverse_mass[self.previous_pins] = 1.0 / self.mass[self.previous_pins, 0]
-        self.previous_pins = list(anchors)
-        if anchors:
-            self.inverse_mass[self.previous_pins] = 0.0
-            self.velocity[self.previous_pins] = 0.0
-            self.pins[self.previous_pins] = torch.stack(list(anchors.values()))
-
     def step(self, acceleration):
         accel = wp.from_torch(acceleration, dtype=wp.vec3)
         predicted = self.predict_positions
-        body = [predicted, self.x_wp, self.corrections, self.inverse_mass_wp, self.pins_wp,
+        body = [predicted, self.x_wp, self.corrections,
                 self.tree.id, CONTACT_MARGIN, self.arena.half_width, self.arena.ceiling]
         with wp.ScopedStream(warp_stream(self.device), sync_enter=False, sync_exit=False):
             for _ in range(SUBSTEPS):
-                wp.launch(_predict, self.count, [self.x_wp, self.v_wp, accel, self.inverse_mass_wp,
+                wp.launch(_predict, self.count, [self.x_wp, self.v_wp, accel,
                           predicted, self.h], device=self.warp_device)
                 self.multipliers.zero_()
                 for _ in range(self.iterations):

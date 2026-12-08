@@ -4,8 +4,8 @@ Handshake: little-endian uint32 JSON length, then UTF-8 mesh topology.
 Request: enabled byte, reset byte, backend selector byte, float32 intensity.
 A zero selector keeps the current backend. Other values index BACKENDS from one.
 Frame: t, center x/z, strength and sim milliseconds as five float32 values,
-backend selector, CUDA flag, uint16 switch error length, one status byte per
-object, packed float32 xyz positions, and optional UTF-8 switch error text.
+backend selector, CUDA flag, uint16 switch error length, packed float32 cloth
+xyz positions, and optional UTF-8 switch error text.
 """
 import argparse
 import json
@@ -59,7 +59,7 @@ def serve(sock_path, backend):
                     selected = BACKENDS.index(sim.backend_name) + 1
                     conn.sendall(FRAME.pack(t, center[0], center[2], strength, ms,
                                              selected, sim.device.type == "cuda", len(error))
-                                 + sim.status.tobytes() + cloth + error)
+                                 + cloth + error)
         except (BrokenPipeError, ConnectionResetError):
             # The window can close while a frame is being sent.
             pass

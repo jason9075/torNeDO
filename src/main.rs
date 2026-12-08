@@ -71,7 +71,6 @@ struct SceneState {
     cuda: bool,
     switching: Option<Backend>,
     switch_error: Option<String>,
-    debris: Vec<(String, u8)>,
 }
 
 impl Default for SceneState {
@@ -89,14 +88,12 @@ impl Default for SceneState {
             cuda: false,
             switching: None,
             switch_error: None,
-            debris: vec![],
         }
     }
 }
 
 #[derive(Component)]
 struct ClothMesh {
-    object: usize,
     start: usize,
     count: usize,
 }
@@ -233,7 +230,7 @@ fn load_topology(
         ..default()
     });
     let mut start = 0;
-    for (index, object) in topology.objects.into_iter().enumerate() {
+    for object in topology.objects {
         let colors: Vec<_> = object
             .colors
             .iter()
@@ -254,14 +251,12 @@ fn load_topology(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material.clone()),
             ClothMesh {
-                object: index,
                 start,
                 count: object.vertices,
             },
             NoFrustumCulling,
             Visibility::Hidden,
         ));
-        scene.debris.push((object.name, 0));
         start += object.vertices;
     }
     scene.backend = topology.backend;
@@ -299,8 +294,6 @@ fn apply_frame(
     scene.backend = frame.backend;
     scene.cuda = frame.cuda;
     for (item, handle, mut visibility) in &mut cloth {
-        let status = frame.status[item.object];
-        scene.debris[item.object].1 = status;
         *visibility = Visibility::Inherited;
         if let Some(mut mesh) = meshes.get_mut(&handle.0) {
             let positions = frame.positions[item.start..item.start + item.count].to_vec();

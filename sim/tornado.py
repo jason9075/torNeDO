@@ -1,32 +1,15 @@
-"""Spatial vortex, cloth aerodynamics, and contact-triggered branch snags."""
+"""Spatial vortex and cloth aerodynamics."""
 import gc
 from dataclasses import dataclass
 
 import numpy as np
 import torch
-import warp as wp
 
 from debris import CLOTH_TYPES, PLACEMENTS, ground_vertices
-from physics import FRAME_DT, ClothBackend, create_backend, warp_stream
-from tree import TREE_SCALE, collision_meshes
+from physics import FRAME_DT, ClothBackend, create_backend
+from tree import TREE_SCALE, collision_mesh
 
 STORM_CENTER = np.zeros(3, dtype=np.float32)
-CATCH_DISTANCE = 0.055
-
-
-@wp.kernel(enable_backward=False)
-def _branch_contact(
-    mesh: wp.uint64,
-    positions: wp.array[wp.vec3],
-    distances: wp.array[float],
-    radius: float,
-):
-    i = wp.tid()
-    hit = wp.mesh_query_point_no_sign(mesh, positions[i], radius)
-    distances[i] = 1.0
-    if hit.result:
-        closest = wp.mesh_eval_position(mesh, hit.face, hit.u, hit.v)
-        distances[i] = wp.length(positions[i] - closest)
 
 
 def storm_at(t):
@@ -56,8 +39,6 @@ def air_velocity(points, t, center, strength):
 class DeviceGeometry:
     faces: torch.Tensor
     coupling: torch.Tensor
-    branches: wp.Mesh
-    distances: torch.Tensor
 
 
 class Tornado:
@@ -76,7 +57,7 @@ class Tornado:
             coupling.extend([cloth.wind_coupling] * len(cloth.faces))
             offset += len(vertices)
 
-        self.tree, self.branches = collision_meshes()
+        self.tree = collision_mesh()
         self.rest_positions = np.ascontiguousarray(np.concatenate(parts), dtype=np.float32)
         self.triangles = np.ascontiguousarray(np.concatenate(faces), dtype=np.int64)
         self.face_coupling = np.array(coupling, dtype=np.float32)[:, None]
@@ -93,16 +74,9 @@ class Tornado:
         return create_backend(name, self.rest_positions, self.triangles, self.tree, self.iterations)
 
     def _geometry_on(self, device):
-        wp_device = wp.get_device(str(device))
-        branch_points = wp.array(np.array(self.branches.vertices, dtype=np.float32),
-                                 dtype=wp.vec3, device=wp_device)
-        branch_indices = wp.array(np.array(self.branches.faces, dtype=np.int32).ravel(),
-                                  dtype=wp.int32, device=wp_device)
         return DeviceGeometry(
             torch.as_tensor(self.triangles, device=device),
             torch.as_tensor(self.face_coupling, device=device),
-            wp.Mesh(branch_points, branch_indices),
-            torch.empty(len(self.rest_positions), device=device),
         )
 
     @torch.no_grad()
@@ -113,10 +87,8 @@ class Tornado:
         candidate = self._create_backend(name)
         device = candidate.positions.device
         geometry = self.geometry if device == self.device else self._geometry_on(device)
-        anchors = {item: (vertex, point.to(device)) for item, (vertex, point) in self.anchors.items()}
         positions, velocity = self.backend.positions, self.backend.velocity
         candidate.restore_motion(positions, velocity)
-        candidate.set_pins(dict(anchors.values()))
 
         # Probe the incoming pose before publishing it. This also warms the
         # solver without advancing the scene or discarding the running backend
@@ -130,7 +102,6 @@ class Tornado:
 
         self.backend = candidate
         self.geometry = geometry
-        self.anchors = anchors
         self.backend_name = name
         # Captured solver graphs can keep the outgoing solver alive in cycles.
         gc.collect()
@@ -138,8 +109,6 @@ class Tornado:
     def reset(self):
         self.backend.reset()
         self.frames = 0
-        self.status = np.ones(len(self.objects), dtype=np.uint8)
-        self.anchors = {}
 
     def _wind_acceleration(self, backend: ClothBackend, geometry, t, center, strength):
         faces = geometry.faces
@@ -159,28 +128,6 @@ class Tornado:
         accel.mul_(85 / accel.norm(dim=1, keepdim=True).clamp_min(85))
         return accel
 
-    def _catch(self):
-        if not np.any(self.status == 1):
-            return
-        geometry = self.geometry
-        with wp.ScopedStream(warp_stream(self.device), sync_enter=False, sync_exit=False):
-            wp.launch(_branch_contact, len(self.backend.positions),
-                      [geometry.branches.id, wp.from_torch(self.backend.positions, dtype=wp.vec3),
-                       wp.from_torch(geometry.distances), CATCH_DISTANCE], device=geometry.branches.device)
-        closest = torch.stack([
-            torch.min(geometry.distances[span], dim=0).indices for span, _, _ in self.objects
-        ]).cpu().tolist()
-        vertex_ids = [obj[0].start + local for obj, local in zip(self.objects, closest)]
-        distances = geometry.distances[vertex_ids].cpu().tolist()
-        changed = False
-        for index, (vertex, distance) in enumerate(zip(vertex_ids, distances)):
-            if self.status[index] == 1 and distance < CATCH_DISTANCE:
-                self.anchors[index] = (vertex, self.backend.positions[vertex].clone())
-                self.status[index] = 2
-                changed = True
-        if changed:
-            self.backend.set_pins(dict(self.anchors.values()))
-
     @torch.no_grad()
     def step(self, enabled, intensity):
         if enabled:
@@ -194,7 +141,6 @@ class Tornado:
         if not bool(torch.isfinite(self.backend.positions).all()):
             self.reset()
             raise FloatingPointError(f"{self.backend_name} produced non-finite cloth positions")
-        self._catch()
         return t, center, strength
 
     @torch.no_grad()
@@ -212,8 +158,8 @@ class Tornado:
             "backend": self.backend_name,
             "device": self.device.type,
             "objects": [
-                {"name": placement.kind, "vertices": span.stop - span.start,
+                {"vertices": span.stop - span.start,
                  "indices": cloth.faces.ravel().tolist(), "colors": cloth.colors.tolist()}
-                for span, placement, cloth in self.objects
+                for span, _, cloth in self.objects
             ],
         }

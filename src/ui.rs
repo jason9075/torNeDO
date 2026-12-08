@@ -1,4 +1,4 @@
-//! Storm controls and live debris telemetry.
+//! Storm controls and solver telemetry.
 
 use bevy::{
     picking::hover::Hovered,
@@ -32,22 +32,6 @@ pub enum Readout {
     Phase,
     Toggle,
     Strength,
-    Count,
-    Bags,
-    Coats,
-    Pants,
-    Socks,
-    TankTop,
-    Towel,
-    Belt,
-    Necktie,
-    Scarf,
-    Skirt,
-    Umbrella,
-    Bedsheet,
-    TeddyBear,
-    Hat,
-    Underwear,
     Clock,
     Engine,
     BackendSwitch,
@@ -109,119 +93,62 @@ fn button(
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     let font: Handle<Font> = assets.load("fonts/NotoSans-Regular.ttf");
     let bold: Handle<Font> = assets.load("fonts/NotoSans-Bold.ttf");
-    let top_bar = Node {
-        position_type: PositionType::Absolute,
-        left: px(24),
-        right: px(24),
-        top: px(24),
-        justify_content: JustifyContent::SpaceBetween,
-        align_items: AlignItems::Start,
-        column_gap: px(12),
-        ..default()
-    };
-    commands.spawn(top_bar).with_children(|parent| {
-        parent
-            .spawn(card(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: px(8),
-                padding: UiRect::all(px(18)),
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(12)),
-                min_width: px(254),
-                ..default()
-            }))
-            .with_children(|parent| {
-                parent.spawn(text(&bold, "Dead tree storm", 27.0, INK));
-                parent.spawn((
-                    text(&font, "Loading physics…", 14.0, ACCENT),
-                    Readout::Phase,
-                    Node {
-                        max_width: px(360),
-                        ..default()
-                    },
-                ));
-                parent
-                    .spawn(Node {
-                        column_gap: px(7),
-                        margin: UiRect::top(px(7)),
-                        ..default()
-                    })
-                    .with_children(|parent| {
-                        parent.spawn(button(
-                            &font,
-                            Action::Toggle,
-                            "Start storm",
-                            true,
-                            Some(Readout::Toggle),
-                        ));
-                        parent.spawn(button(&font, Action::Reset, "Reset", false, None));
-                    });
-                parent
-                    .spawn(Node {
-                        align_items: AlignItems::Center,
-                        column_gap: px(6),
-                        margin: UiRect::top(px(2)),
-                        ..default()
-                    })
-                    .with_children(|parent| {
-                        parent.spawn((text(&font, "Wind 100%", 14.0, MUTED), Readout::Strength));
-                        parent.spawn(Node {
-                            flex_grow: 1.0,
-                            ..default()
-                        });
-                        parent.spawn(button(&font, Action::Calm, "-", false, None));
-                        parent.spawn(button(&font, Action::Strong, "+", false, None));
-                    });
-            });
-        parent
-            .spawn(card(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: px(7),
-                min_width: px(190),
-                padding: UiRect::all(px(18)),
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(12)),
-                ..default()
-            }))
-            .with_children(|parent| {
-                parent.spawn((text(&bold, "0 caught", 24.0, INK), Readout::Count));
-                parent.spawn((
-                    text(
+    commands
+        .spawn(card(Node {
+            position_type: PositionType::Absolute,
+            left: px(24),
+            top: px(24),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(8),
+            padding: UiRect::all(px(18)),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(12)),
+            min_width: px(254),
+            ..default()
+        }))
+        .with_children(|parent| {
+            parent.spawn(text(&bold, "Dead tree storm", 27.0, INK));
+            parent.spawn((
+                text(&font, "Loading physics…", 14.0, ACCENT),
+                Readout::Phase,
+                Node {
+                    max_width: px(360),
+                    ..default()
+                },
+            ));
+            parent
+                .spawn(Node {
+                    column_gap: px(7),
+                    margin: UiRect::top(px(7)),
+                    ..default()
+                })
+                .with_children(|parent| {
+                    parent.spawn(button(
                         &font,
-                        "Plastic bags  —",
-                        14.0,
-                        Color::srgb(0.99, 0.64, 0.65),
-                    ),
-                    Readout::Bags,
-                ));
-                parent.spawn((
-                    text(&font, "Raincoat  —", 14.0, Color::srgb(1.0, 0.81, 0.40)),
-                    Readout::Coats,
-                ));
-                parent.spawn((
-                    text(&font, "Pants  —", 14.0, Color::srgb(0.59, 0.77, 1.0)),
-                    Readout::Pants,
-                ));
-                parent.spawn((
-                    text(&font, "White tank top  —", 14.0, INK),
-                    Readout::TankTop,
-                ));
-                parent.spawn((
-                    text(&font, "Heart-print underwear  —", 14.0, INK),
-                    Readout::Underwear,
-                ));
-                parent.spawn((text(&font, "Towel  —", 14.0, INK), Readout::Towel));
-                parent.spawn((text(&font, "Scarf  —", 14.0, INK), Readout::Scarf));
-                parent.spawn((text(&font, "Skirt  —", 14.0, INK), Readout::Skirt));
-                parent.spawn((text(&font, "Umbrella  —", 14.0, INK), Readout::Umbrella));
-                parent.spawn((text(&font, "Teddy bear  —", 14.0, INK), Readout::TeddyBear));
-                parent.spawn((text(&font, "Bedsheet  —", 14.0, INK), Readout::Bedsheet));
-                parent.spawn((text(&font, "Necktie  —", 14.0, INK), Readout::Necktie));
-                parent.spawn((text(&font, "Leather belt  —", 14.0, INK), Readout::Belt));
-                parent.spawn((text(&font, "Hat  —", 14.0, INK), Readout::Hat));
-                parent.spawn((text(&font, "Socks  —", 14.0, INK), Readout::Socks));
-            });
-    });
+                        Action::Toggle,
+                        "Start storm",
+                        true,
+                        Some(Readout::Toggle),
+                    ));
+                    parent.spawn(button(&font, Action::Reset, "Reset", false, None));
+                });
+            parent
+                .spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
+                    margin: UiRect::top(px(2)),
+                    ..default()
+                })
+                .with_children(|parent| {
+                    parent.spawn((text(&font, "Wind 100%", 14.0, MUTED), Readout::Strength));
+                    parent.spawn(Node {
+                        flex_grow: 1.0,
+                        ..default()
+                    });
+                    parent.spawn(button(&font, Action::Calm, "-", false, None));
+                    parent.spawn(button(&font, Action::Strong, "+", false, None));
+                });
+        });
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -351,21 +278,6 @@ pub fn input(
 
 pub fn refresh(scene: Res<SceneState>, link: Res<Link>, mut labels: Query<(&Readout, &mut Text)>) {
     let error = link.0.lock().unwrap().error.clone();
-    let count = scene.debris.iter().filter(|(_, s)| *s == 2).count();
-    let group = |kind: &str, label: &str| {
-        let (total, caught) = scene
-            .debris
-            .iter()
-            .filter(|(name, _)| name == kind)
-            .fold((0, 0), |(total, caught), (_, state)| {
-                (total + 1, caught + usize::from(*state == 2))
-            });
-        if total == 0 {
-            format!("{label}  —")
-        } else {
-            format!("{label}  {caught}/{total} caught")
-        }
-    };
     for (kind, mut text) in &mut labels {
         let value = match kind {
             Readout::Phase => match &error {
@@ -385,22 +297,6 @@ pub fn refresh(scene: Res<SceneState>, link: Res<Link>, mut labels: Query<(&Read
             Readout::Toggle if scene.elapsed > 0.0 => "Resume storm".into(),
             Readout::Toggle => "Start storm".into(),
             Readout::Strength => format!("Wind {:.0}%", scene.intensity * 100.0),
-            Readout::Count => format!("{count} caught"),
-            Readout::Bags => group("Plastic bag", "Plastic bags"),
-            Readout::Pants => group("Pants", "Pants"),
-            Readout::Underwear => group("Heart-print underwear", "Heart-print underwear"),
-            Readout::TankTop => group("White tank top", "White tank top"),
-            Readout::Towel => group("Towel", "Towel"),
-            Readout::Scarf => group("Scarf", "Scarf"),
-            Readout::Skirt => group("Skirt", "Skirt"),
-            Readout::Umbrella => group("Umbrella", "Umbrella"),
-            Readout::TeddyBear => group("Teddy bear", "Teddy bear"),
-            Readout::Bedsheet => group("Bedsheet", "Bedsheet"),
-            Readout::Necktie => group("Necktie", "Necktie"),
-            Readout::Belt => group("Leather belt", "Leather belt"),
-            Readout::Hat => group("Hat", "Hat"),
-            Readout::Socks => group("Sock", "Socks"),
-            Readout::Coats => group("Raincoat", "Raincoat"),
             Readout::Clock => format!("{:.1} s", scene.elapsed),
             Readout::Engine if scene.ms >= 0.05 => {
                 format!("{} · {:.1} ms", scene.backend.label(), scene.ms)

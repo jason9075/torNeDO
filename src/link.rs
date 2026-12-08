@@ -58,7 +58,6 @@ impl Backend {
 
 #[derive(Deserialize)]
 pub struct ObjectMesh {
-    pub name: String,
     pub vertices: usize,
     pub indices: Vec<u32>,
     pub colors: Vec<[f32; 3]>,
@@ -79,7 +78,6 @@ pub struct Frame {
     pub ms: f32,
     pub backend: Backend,
     pub cuda: bool,
-    pub status: Vec<u8>,
     pub positions: Vec<[f32; 3]>,
 }
 
@@ -181,12 +179,11 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
     let mut topology_bytes = vec![0; u32::from_le_bytes(length) as usize];
     stream.read_exact(&mut topology_bytes)?;
     let topology: Topology = serde_json::from_slice(&topology_bytes)?;
-    let count = topology.objects.len();
     let vertices: usize = topology.objects.iter().map(|mesh| mesh.vertices).sum();
     shared.lock().unwrap().topology = Some(topology);
 
     const HEADER: usize = 24;
-    let mut bytes = vec![0; HEADER + count + vertices * 12];
+    let mut bytes = vec![0; HEADER + vertices * 12];
     let period = Duration::from_secs_f64(1.0 / 60.0);
     loop {
         let start = Instant::now();
@@ -218,8 +215,7 @@ fn run(path: &Path, shared: &Arc<Mutex<Shared>>) -> io::Result<()> {
             ms: f32_at(16),
             backend: Backend::decode(bytes[20])?,
             cuda: bytes[21] != 0,
-            status: bytes[HEADER..HEADER + count].to_vec(),
-            positions: (HEADER + count..bytes.len())
+            positions: (HEADER..bytes.len())
                 .step_by(12)
                 .map(|i| [f32_at(i), f32_at(i + 4), f32_at(i + 8)])
                 .collect(),

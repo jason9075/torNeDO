@@ -1,19 +1,12 @@
-"""Verify ground placement, a fixed storm, branch snags, pause, and reset."""
+"""Verify ground placement, a fixed storm, free cloth motion, pause, and reset."""
 import argparse
 
 import numpy as np
+from trimesh.proximity import closest_point_naive
 
-from physics import ARENA, BACKENDS, FRAME_DT, create_backend
+from physics import ARENA, BACKENDS, CONTACT_MARGIN, FRAME_DT, create_backend
 from tornado import Tornado
-from tree import collision_meshes
-
-
-def check_snags(sim):
-    assert np.isfinite(sim.positions()).all()
-    caught = {placement.kind for i, (_, placement, _) in enumerate(sim.objects) if sim.status[i] == 2}
-    assert {"Plastic bag", "Raincoat"} <= caught, f"Missing expected catches: {caught}"
-    for vertex, target in sim.anchors.values():
-        np.testing.assert_array_equal(sim.positions()[vertex], target.cpu().numpy())
+from tree import collision_mesh
 
 
 def check_arena(positions):
@@ -21,6 +14,42 @@ def check_arena(positions):
     assert np.abs(positions[:, [0, 2]]).max() <= ARENA.half_width + 0.02, "Cloth crossed a side wall"
     assert positions[:, 1].min() >= -0.02, "Cloth crossed the floor"
     assert positions[:, 1].max() <= ARENA.ceiling + 0.02, "Cloth crossed the ceiling"
+
+
+def check_storm_lift(sim, grounded, frames):
+    ground_heights = np.array([grounded[span, 1].mean() for span, _, _ in sim.objects])
+    peak_heights = ground_heights.copy()
+    for _ in range(frames):
+        _, center, _ = sim.step(True, 1.0)
+        np.testing.assert_array_equal(center, [0.0, 0.0, 0.0])
+        positions = sim.positions()
+        check_arena(positions)
+        heights = [positions[span, 1].mean() for span, _, _ in sim.objects]
+        np.maximum(peak_heights, heights, out=peak_heights)
+    for (_, placement, _), rise in zip(sim.objects, peak_heights - ground_heights):
+        assert rise > 0.7, f"{placement.kind} was not lifted: {rise:.2f} m"
+
+
+def check_calm_motion(sim, airborne):
+    frames = sim.frames
+    assert sim.step(False, 0.0)[2] == 0.0
+    np.testing.assert_array_equal(sim.positions(), airborne)
+
+    # A vertex supported by the tree or arena can legitimately stay still.
+    # Elevated vertices in open air should continue moving after the wind stops.
+    interior = np.abs(airborne[:, [0, 2]]).max(axis=1) < ARENA.half_width - 0.03
+    suspended = interior & (airborne[:, 1] > 1.75) & (airborne[:, 1] < ARENA.ceiling - 0.03)
+    assert np.any(suspended), "The calm-motion fixture needs airborne cloth"
+    for _ in range(60):
+        _, _, strength = sim.step(True, 0.0)
+        assert strength == 0.0
+        positions = sim.positions()
+        check_arena(positions)
+        suspended &= np.all(positions == airborne, axis=1)
+    assert sim.frames == frames + 60
+    if np.any(suspended):
+        _, distances, _ = closest_point_naive(sim.tree, airborne[suspended])
+        assert np.all(distances <= 2 * CONTACT_MARGIN), "Cloth stayed fixed in open air"
 
 
 def check_wall_contacts(backend):
@@ -39,7 +68,7 @@ def check_wall_contacts(backend):
         positions.extend([origin - tangent - bitangent, origin + tangent - bitangent,
                           origin + tangent + bitangent, origin - tangent + bitangent])
         faces.extend(np.array([[0, 1, 2], [0, 2, 3]]) + i * 4)
-    tree, _ = collision_meshes()
+    tree = collision_mesh()
     solver = create_backend(backend, np.array(positions, dtype=np.float32), np.array(faces), tree, 4)
     acceleration = solver.positions.new_tensor(np.repeat(directions * 45, 4, axis=0))
     for _ in range(48):
@@ -55,13 +84,10 @@ def check_live_switch():
     sim.warm_up()
     for _ in range(180):
         sim.step(True, 0.9)
-    assert sim.anchors, "The handoff fixture must have a snagged item"
     for target in ("nedo", "xpbd"):
         positions = sim.positions().copy()
         velocity = sim.backend.velocity.cpu().numpy().copy()
         frames = sim.frames
-        status = sim.status.copy()
-        pins = {item: (vertex, point.cpu().numpy().copy()) for item, (vertex, point) in sim.anchors.items()}
         assert np.any(velocity), "The handoff fixture must include moving cloth"
 
         sim.switch_backend(target, 0.9)
@@ -69,21 +95,15 @@ def check_live_switch():
         assert sim.frames == frames
         np.testing.assert_array_equal(sim.positions(), positions)
         np.testing.assert_array_equal(sim.backend.velocity.cpu().numpy(), velocity)
-        np.testing.assert_array_equal(sim.status, status)
-        assert sim.anchors.keys() == pins.keys()
-        for item, (vertex, point) in sim.anchors.items():
-            assert vertex == pins[item][0]
-            np.testing.assert_array_equal(point.cpu().numpy(), pins[item][1])
 
-        t, _, _ = sim.step(False, 0.9)
+        t, _, strength = sim.step(False, 0.9)
         assert t == frames * FRAME_DT
+        assert strength == 0.9
         np.testing.assert_array_equal(sim.positions(), positions)
         sim.step(True, 0.9)
         assert sim.frames == frames + 1
         check_arena(sim.positions())
-        for vertex, target_position in sim.anchors.values():
-            np.testing.assert_array_equal(sim.positions()[vertex], target_position.cpu().numpy())
-    print("Passed: two-way live solver switch preserved motion, pins, and the storm clock.")
+    print("Passed: two-way live solver switch preserved motion and the storm clock.")
 
 
 def main():
@@ -96,37 +116,26 @@ def main():
     sim = Tornado(args.backend)
     sim.warm_up()
     grounded = sim.positions().copy()
-    assert np.all(sim.status == 1), "Every object should already be present"
     for span, _, _ in sim.objects:
         np.testing.assert_allclose(grounded[span, 1].min(), 0.006, atol=1e-6)
 
-    for _ in range(600):
-        _, center, _ = sim.step(True, 1.0)
-        np.testing.assert_array_equal(center, [0.0, 0.0, 0.0])
-        check_arena(sim.positions())
-    for span, placement, _ in sim.objects:
-        rise = sim.positions()[span, 1].mean() - grounded[span, 1].mean()
-        assert rise > 0.7, f"{placement.kind} was not lifted: {rise:.2f} m"
-    check_snags(sim)
+    check_storm_lift(sim, grounded, 600)
 
     paused = sim.positions().copy()
     t, _, strength = sim.step(False, 1.0)
     assert t == 10.0
     assert strength == 1.0
     np.testing.assert_array_equal(sim.positions(), paused)
+    check_calm_motion(sim, paused)
 
     sim.reset()
-    assert np.all(sim.status == 1)
-    assert not sim.anchors
     assert sim.step(False, 1.0)[0] == 0.0
     np.testing.assert_array_equal(sim.positions(), grounded)
-    for _ in range(300):
-        sim.step(True, 1.0)
-    check_snags(sim)
+    check_storm_lift(sim, grounded, 300)
     print(f"Scene passed ({args.backend}). Checking all four walls and the ceiling.", flush=True)
     del sim
     check_wall_contacts(args.backend)
-    print(f"Passed ({args.backend}): fixed vortex, lift, snags, pause, reset, and arena containment.")
+    print(f"Passed ({args.backend}): lift, free motion, pause, reset, and arena containment.")
 
 
 if __name__ == "__main__":

@@ -88,12 +88,7 @@ class WindSolver(Solver):
                     (target_out, wp.vec3),
                 ],
             )
-        if self.has_pins:
-            inertial_out[self.pin_indices] = control.pin_targets
-            if target_out is not inertial_out:
-                target_out[self.pin_indices] = control.pin_targets
         return inertial_out, target_out
-
 
 
 def _arena_bodies(arena):
@@ -140,10 +135,10 @@ class NedoBackend:
         network.load_state_dict(weights["network"])
 
         body = trimesh.util.concatenate([tree, *_arena_bodies(arena)])
-        self.body_points = torch.as_tensor(np.array(body.vertices, dtype=np.float32), device=self.device)
+        body_points = torch.as_tensor(np.array(body.vertices, dtype=np.float32), device=self.device)
         body_faces = torch.as_tensor(np.array(body.faces), device=self.device)
         self.solver = WindSolver(model, network, body_faces, config=solver_config)
-        self.controls = [Control(self.body_points, self.body_points)] * SUBSTEPS
+        self.controls = [Control(body_points, body_points)] * SUBSTEPS
         self.reset()
 
     @property
@@ -156,10 +151,7 @@ class NedoBackend:
 
     def reset(self):
         self.state = State(self.rest.clone(), torch.zeros_like(self.rest))
-        if self.solver.has_pins:
-            self.set_pins({})
-        else:
-            self._invalidate_contacts()
+        self._invalidate_contacts()
         self.solver.external_accel.zero_()
 
     def restore_motion(self, positions, velocity):
@@ -174,19 +166,6 @@ class NedoBackend:
         if graph is not None:
             graph.resident = None
             graph.snapshot_source = None
-
-    def set_pins(self, anchors):
-        indices = torch.tensor(list(anchors), device=self.device, dtype=torch.int64)
-        self.solver.model.pinned.zero_()
-        self.solver.model.pinned[indices] = True
-        self.solver.pin_indices = indices
-        self.solver.has_pins = bool(anchors)
-        self.state.velocity[indices] = 0.0
-        targets = torch.stack(list(anchors.values())) if anchors else None
-        self.controls = [Control(self.body_points, self.body_points, pin_targets=targets)] * SUBSTEPS
-        # The captured graph owns the pin index buffers.
-        self.solver.iteration_graph = None
-        self._invalidate_contacts()
 
     def step(self, acceleration):
         self.solver.external_accel.copy_(acceleration)
